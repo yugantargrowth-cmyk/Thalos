@@ -15,6 +15,9 @@ import {
 import {
   getStoredToken, setStoredToken, clearStoredToken, loginWithPin,
   chatWithThalos, fetchBackendLeads, createBackendLead, updateBackendLead,
+  deleteBackendLead, bulkUpdateBackendLeads, fetchBackendLeadImports,
+  fetchOutreachTemplates, fetchOutreachAttachments, fetchOutreachCampaigns,
+  fetchOutreachHistory, fetchFollowUps,
   fetchBackendClients, createBackendClient, updateBackendClient,
   fetchBackendApprovals, approveBackendAction, rejectBackendAction,
   fetchBackendInvoices, createBackendInvoice, verifyBackendUtr, checkBackendReady, fetchIntegrationsStatus
@@ -222,6 +225,137 @@ function reducer(state: DemoState, action: any): DemoState {
     saveSavedState(updated)
     return updated
   }
+  if (action.type === "delete-lead") {
+    const updated = {
+      ...state,
+      leads: state.leads.filter((l) => l.id !== action.id),
+      followUps: (state.followUps || []).filter((f) => f.entityId !== action.id),
+      outreachMessages: (state.outreachMessages || []).filter((m) => m.leadId !== action.id),
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "bulk-update-leads") {
+    const idSet = new Set<string>(action.ids || [])
+    const updated = {
+      ...state,
+      leads: state.leads.map((l) => {
+        if (!idSet.has(l.id)) return l
+        const nextTags = new Set(l.tags || [])
+        if (Array.isArray(action.addTags)) action.addTags.forEach((t: string) => t && nextTags.add(t))
+        return {
+          ...l,
+          ...(action.stage ? { stage: action.stage } : {}),
+          ...(action.priority ? { priority: action.priority } : {}),
+          ...(Array.isArray(action.addTags) ? { tags: Array.from(nextTags) } : {}),
+          updated: new Date().toISOString(),
+        }
+      }),
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "record-import-history") {
+    const updated = {
+      ...state,
+      leadImports: [action.entry, ...(state.leadImports || [])].slice(0, 50),
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "create-campaign") {
+    const updated = {
+      ...state,
+      campaigns: [action.campaign, ...state.campaigns],
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "add-template") {
+    const updated = {
+      ...state,
+      messageTemplates: [action.template, ...(state.messageTemplates || [])],
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "add-attachment") {
+    const exists = (state.outreachAttachments || []).some((a) => a.id === action.attachment.id)
+    const updated = {
+      ...state,
+      outreachAttachments: exists
+        ? state.outreachAttachments
+        : [action.attachment, ...(state.outreachAttachments || [])],
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "add-outreach-messages") {
+    const incoming = Array.isArray(action.messages) ? action.messages : []
+    const incomingIds = new Set(incoming.map((m: any) => m.id))
+    const updated = {
+      ...state,
+      outreachMessages: [
+        ...incoming,
+        ...(state.outreachMessages || []).filter((m) => !incomingIds.has(m.id)),
+      ],
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "update-outreach-message") {
+    const updated = {
+      ...state,
+      outreachMessages: (state.outreachMessages || []).map((m) =>
+        m.id === action.id ? { ...m, ...action.updates } : m
+      ),
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "add-follow-up") {
+    const fu = action.followUp
+    const updatedTasks = action.linkedTask ? [action.linkedTask, ...state.tasks] : state.tasks
+    const updatedLeads = fu.entityType === "lead"
+      ? state.leads.map((l) =>
+          l.id === fu.entityId
+            ? { ...l, nextFollowUpDate: fu.dueDate, nextAction: fu.nextAction || fu.reminderNote }
+            : l
+        )
+      : state.leads
+    const updated = {
+      ...state,
+      leads: updatedLeads,
+      tasks: updatedTasks,
+      followUps: [fu, ...(state.followUps || [])],
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "complete-follow-up") {
+    const targetFu = (state.followUps || []).find((f) => f.id === action.id)
+    const updated = {
+      ...state,
+      followUps: (state.followUps || []).map((f) =>
+        f.id === action.id
+          ? { ...f, status: "completed" as const, completedAt: new Date().toISOString(), nextAction: action.nextAction ?? f.nextAction }
+          : f
+      ),
+      tasks: targetFu?.taskId
+        ? state.tasks.map((t) => (t.id === targetFu.taskId ? { ...t, status: "Done" as const } : t))
+        : state.tasks,
+    }
+    saveSavedState(updated)
+    return updated
+  }
+  if (action.type === "add-activity") {
+    const updated = {
+      ...state,
+      activities: [action.activity, ...state.activities].slice(0, 200),
+    }
+    saveSavedState(updated)
+    return updated
+  }
   if (action.type === "update-invoice") {
     const updated = {
       ...state,
@@ -420,6 +554,18 @@ function Companion({
     const lower = clean.toLowerCase()
 
     // 1. Instant Navigation Intents
+    if (lower.includes("outreach") || lower.includes("campaign") || lower.includes("composer")) {
+      onNavigate("Revenue", "Outreach studio")
+      const reply = "Opening Outreach Studio for campaign creation, message composition, and flyer attachments."
+      respondDirectly(clean, reply)
+      return
+    }
+    if (lower.includes("communication") || lower.includes("follow up") || lower.includes("follow-up")) {
+      onNavigate("Revenue", "Communication centre")
+      const reply = "Opening Communication Centre for outreach approvals, WhatsApp click-to-chat dispatch, responses, and follow-ups."
+      respondDirectly(clean, reply)
+      return
+    }
     if (lower.includes("crm") || lower.includes("lead crm") || lower.includes("show leads") || lower.includes("go to leads")) {
       onNavigate("Revenue", "Lead CRM")
       const reply = "Navigating to your Lead CRM workspace."
@@ -903,11 +1049,17 @@ export default function ThalosApp({
           }
         }
 
-        const [leadsRes, clientsRes, approvalsRes, invoicesRes] = await Promise.allSettled([
-          fetchBackendLeads(),
+        const [leadsRes, clientsRes, approvalsRes, invoicesRes, templatesRes, attachmentsRes, campaignsRes, historyRes, followUpsRes, importsRes] = await Promise.allSettled([
+          fetchBackendLeads({ limit: 200 }),
           fetchBackendClients(),
           fetchBackendApprovals("pending"),
           fetchBackendInvoices(),
+          fetchOutreachTemplates(),
+          fetchOutreachAttachments(),
+          fetchOutreachCampaigns(),
+          fetchOutreachHistory(),
+          fetchFollowUps(),
+          fetchBackendLeadImports(),
         ])
 
         if (!mounted) return
@@ -921,11 +1073,132 @@ export default function ThalosApp({
             contact: l.contact_name || l.name,
             source: l.source || "Website",
             stage: l.stage || "New",
-            value: Number(l.expected_value || l.value || 0),
+            priority: l.priority || "medium",
+            value: Number(l.estimated_value || l.expected_value || l.value || 0),
             phone: l.phone,
+            whatsappNumber: l.whatsapp_number || l.phone,
             email: l.email,
+            website: l.website,
+            city: l.location || l.city,
+            category: l.industry || l.category,
             tier: l.tier || "B",
             fitScore: l.score,
+            triageReasons: Array.isArray(l.triage_reasons) ? l.triage_reasons : undefined,
+            tags: Array.isArray(l.tags) ? l.tags : [],
+            notes: l.notes,
+            lastContactedAt: l.last_contacted_at,
+            nextFollowUpDate: l.follow_up_date,
+            nextAction: l.next_action,
+            lastOutreachStatus: l.last_outreach_status,
+            lastResponseStatus: l.last_response_status,
+            created: l.created_at,
+            updated: l.updated_at,
+          }))
+        }
+
+        if (templatesRes.status === "fulfilled" && Array.isArray(templatesRes.value?.templates) && templatesRes.value.templates.length > 0) {
+          updates.messageTemplates = templatesRes.value.templates.map((t: any) => ({
+            id: t.id,
+            name: t.name,
+            category: t.category,
+            channel: t.channel,
+            subject: t.subject,
+            body: t.body,
+            variables: t.variables || [],
+            isSystem: Boolean(t.is_system),
+          }))
+        }
+
+        if (attachmentsRes.status === "fulfilled" && Array.isArray(attachmentsRes.value?.attachments) && attachmentsRes.value.attachments.length > 0) {
+          updates.outreachAttachments = attachmentsRes.value.attachments.map((a: any) => ({
+            id: a.id,
+            originalFilename: a.original_filename,
+            mimeType: a.mime_type,
+            fileSizeBytes: Number(a.file_size_bytes || 0),
+            category: a.category || "flyer",
+            previewUrl: `/api/outreach/attachments/${a.id}/file`,
+            createdAt: a.created_at,
+          }))
+        }
+
+        if (campaignsRes.status === "fulfilled" && Array.isArray(campaignsRes.value?.campaigns) && campaignsRes.value.campaigns.length > 0) {
+          updates.campaigns = campaignsRes.value.campaigns.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            description: c.description,
+            agentId: `agent-${c.agent_id || "hunter"}`,
+            status: c.status || "draft",
+            leadIds: [],
+            channel: c.channel || "whatsapp",
+            templateId: c.template_id,
+            attachmentId: c.attachment_id,
+            recipientCount: c.recipient_count || 0,
+            scheduledFor: c.scheduled_for,
+            createdAt: c.created_at,
+          }))
+        }
+
+        if (historyRes.status === "fulfilled" && Array.isArray(historyRes.value?.history) && historyRes.value.history.length > 0) {
+          updates.outreachMessages = historyRes.value.history.map((m: any) => ({
+            id: m.id,
+            campaignId: m.campaign_id,
+            leadId: m.lead_id,
+            templateId: m.template_id,
+            attachmentId: m.attachment_id,
+            channel: m.channel || "whatsapp",
+            recipientPhone: m.recipient_phone,
+            recipientEmail: m.recipient_email,
+            subject: m.subject,
+            rawBody: m.raw_body,
+            renderedBody: m.rendered_body,
+            missingVariables: m.missing_variables || [],
+            status: m.status,
+            approvalId: m.approval_id,
+            waLink: m.wa_link,
+            scheduledFor: m.scheduled_for,
+            openedAt: m.opened_at,
+            manualSentAt: m.manual_sent_at,
+            deliveryStatus: m.delivery_status || "not_sent",
+            responseStatus: m.response_status || "none",
+            responseText: m.response_text,
+            respondedAt: m.responded_at,
+            nextAction: m.next_action,
+            createdAt: m.created_at,
+            updatedAt: m.updated_at,
+          }))
+        }
+
+        if (followUpsRes.status === "fulfilled" && Array.isArray(followUpsRes.value?.follow_ups) && followUpsRes.value.follow_ups.length > 0) {
+          updates.followUps = followUpsRes.value.follow_ups.map((f: any) => ({
+            id: f.id,
+            entityType: f.entity_type,
+            entityId: f.entity_id,
+            dueDate: f.due_date,
+            dueTime: f.due_time,
+            reminderNote: f.reminder_note,
+            reason: f.reason,
+            priority: f.priority || "medium",
+            status: f.is_overdue ? "overdue" : f.status,
+            previousCommunicationId: f.previous_communication_id,
+            nextAction: f.next_action,
+            assignedAgent: f.assigned_agent,
+            taskId: f.task_id,
+            completedAt: f.completed_at,
+            createdAt: f.created_at,
+          }))
+        }
+
+        if (importsRes.status === "fulfilled" && Array.isArray(importsRes.value?.imports) && importsRes.value.imports.length > 0) {
+          updates.leadImports = importsRes.value.imports.map((imp: any) => ({
+            id: imp.id,
+            filename: imp.filename,
+            fileFormat: imp.file_format,
+            totalRows: imp.total_rows,
+            importedCount: imp.imported_count,
+            duplicateCount: imp.duplicate_count,
+            invalidCount: imp.invalid_count,
+            status: imp.status,
+            createdAt: imp.created_at,
           }))
         }
 
@@ -1366,14 +1639,42 @@ export default function ThalosApp({
               dispatch({ type: "import-leads", leads: newLeads })
               for (const l of newLeads) {
                 try {
-                  await createBackendLead(l)
+                  await createBackendLead({
+                    name: l.company || l.name,
+                    contact_name: l.contact,
+                    phone: l.phone,
+                    whatsapp_number: l.whatsappNumber || l.phone,
+                    email: l.email || undefined,
+                    website: l.website || undefined,
+                    industry: l.category,
+                    location: l.city,
+                    source: l.source || "import",
+                    priority: l.priority || "medium",
+                    estimated_value: l.value,
+                    tags: l.tags || [],
+                    notes: l.notes,
+                  })
                 } catch {}
               }
             }}
             onCreateLead={async (newLead) => {
               dispatch({ type: "create-lead", lead: newLead })
               try {
-                const res = await createBackendLead(newLead)
+                const res = await createBackendLead({
+                  name: newLead.company || newLead.name,
+                  contact_name: newLead.contact,
+                  phone: newLead.phone,
+                  whatsapp_number: newLead.whatsappNumber || newLead.phone,
+                  email: newLead.email || undefined,
+                  website: newLead.website || undefined,
+                  industry: newLead.category,
+                  location: newLead.city,
+                  source: newLead.source || "manual",
+                  priority: newLead.priority || "medium",
+                  estimated_value: newLead.value,
+                  tags: newLead.tags || [],
+                  notes: newLead.notes,
+                })
                 if (res?.lead?.id && res.lead.id !== newLead.id) {
                   dispatch({ type: "update-lead", id: newLead.id, updates: { id: res.lead.id } })
                 }
@@ -1384,11 +1685,51 @@ export default function ThalosApp({
             onUpdateLead={async (id, updates) => {
               dispatch({ type: "update-lead", id, updates })
               try {
-                await updateBackendLead(id, updates)
+                const apiPatch: Record<string, unknown> = {}
+                if (updates.company !== undefined) apiPatch.name = updates.company
+                if (updates.contact !== undefined) apiPatch.contact_name = updates.contact
+                if (updates.phone !== undefined) apiPatch.phone = updates.phone
+                if (updates.whatsappNumber !== undefined) apiPatch.whatsapp_number = updates.whatsappNumber
+                if (updates.email !== undefined) apiPatch.email = updates.email
+                if (updates.website !== undefined) apiPatch.website = updates.website
+                if (updates.category !== undefined) apiPatch.industry = updates.category
+                if (updates.city !== undefined) apiPatch.location = updates.city
+                if (updates.stage !== undefined) apiPatch.stage = updates.stage.toLowerCase().replace(/\s+/g, "_")
+                if (updates.priority !== undefined) apiPatch.priority = updates.priority
+                if (updates.value !== undefined) apiPatch.estimated_value = updates.value
+                if (updates.notes !== undefined) apiPatch.notes = updates.notes
+                if (updates.tags !== undefined) apiPatch.tags = updates.tags
+                if (updates.nextAction !== undefined) apiPatch.next_action = updates.nextAction
+                if (updates.nextFollowUpDate !== undefined) apiPatch.follow_up_date = updates.nextFollowUpDate
+                if (Object.keys(apiPatch).length > 0) {
+                  await updateBackendLead(id, apiPatch)
+                }
               } catch (e) {
                 console.warn("Backend lead update notice:", e)
               }
             }}
+            onDeleteLead={async (id) => {
+              dispatch({ type: "delete-lead", id })
+              try {
+                await deleteBackendLead(id)
+              } catch (e) {
+                console.warn("Backend lead delete notice:", e)
+              }
+            }}
+            onBulkUpdateLeads={async (ids, bulkUpdates) => {
+              dispatch({ type: "bulk-update-leads", ids, ...bulkUpdates })
+              try {
+                await bulkUpdateBackendLeads({
+                  lead_ids: ids,
+                  stage: bulkUpdates.stage ? bulkUpdates.stage.toLowerCase().replace(/\s+/g, "_") : undefined,
+                  priority: bulkUpdates.priority,
+                  add_tags: bulkUpdates.addTags,
+                })
+              } catch (e) {
+                console.warn("Backend bulk update notice:", e)
+              }
+            }}
+            onDispatchStateAction={(action) => dispatch(action)}
             onUpdateInvoice={async (id, updates) => {
               dispatch({ type: "update-invoice", id, updates })
               try {

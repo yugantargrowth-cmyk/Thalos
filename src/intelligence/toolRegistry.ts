@@ -52,10 +52,12 @@ const TOOL_PARAMS: Record<string, Record<string, unknown>> = {
     properties: {
       name: { type: 'string', description: 'Business name' },
       phone: { type: 'string', description: 'Phone number (+91XXXXXXXXXX)' },
+      whatsapp_number: { type: 'string' },
       contact_name: { type: 'string' },
       email: { type: 'string' },
       source: { type: 'string', enum: ['google_maps','referral','inbound','manual','import','scout'] },
-      stage: { type: 'string', enum: ['new','researching','outreach_drafted','contacted','follow_up','qualified','proposal_sent','negotiating','won','lost','unqualified'] },
+      stage: { type: 'string', enum: ['new','researching','outreach_drafted','contacted','interested','follow_up','qualified','demo_scheduled','proposal_sent','negotiating','won','lost','unqualified'] },
+      priority: { type: 'string', enum: ['low','medium','high','urgent'] },
       industry: { type: 'string' },
       location: { type: 'string', description: 'Area in Ahmedabad/Gujarat' },
       website: { type: 'string' },
@@ -67,7 +69,8 @@ const TOOL_PARAMS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       lead_id: { type: 'string', description: 'Lead UUID' },
-      stage: { type: 'string', enum: ['new','researching','outreach_drafted','contacted','follow_up','qualified','proposal_sent','negotiating','won','lost','unqualified'] },
+      stage: { type: 'string', enum: ['new','researching','outreach_drafted','contacted','interested','follow_up','qualified','demo_scheduled','proposal_sent','negotiating','won','lost','unqualified'] },
+      priority: { type: 'string', enum: ['low','medium','high','urgent'] },
       notes: { type: 'string' },
       next_action: { type: 'string' },
       follow_up_date: { type: 'string', description: 'YYYY-MM-DD' },

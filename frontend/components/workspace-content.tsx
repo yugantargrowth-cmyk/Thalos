@@ -23,6 +23,14 @@ import {
   fetchBackendQueue, apiFetch, fetchBackendTools, fetchModelsCatalogue,
   testBackendIntegration, saveBackendSettings, fetchIntegrationsStatus
 } from "@/lib/api"
+import {
+  LeadCrmWorkspace,
+  LeadDetailsWorkspace,
+  SalesPipelineWorkspace,
+  OutreachStudioWorkspace,
+  CommunicationCentreWorkspace,
+  RevenueOverviewWorkspace,
+} from "@/components/revenue-operations-workspaces"
 
 type Props = {
   environment: Environment
@@ -39,6 +47,9 @@ type Props = {
   onImportLeads?: (leads: any[]) => void
   onCreateLead?: (lead: any) => void
   onUpdateLead?: (id: string, updates: any) => void
+  onDeleteLead?: (id: string) => void
+  onBulkUpdateLeads?: (ids: string[], updates: { stage?: string; priority?: string; addTags?: string[] }) => void
+  onDispatchStateAction?: (action: any) => void
   onUpdateInvoice?: (id: string, updates: any) => void
   onResetClean?: () => void
   onResetDemo?: () => void
@@ -68,6 +79,7 @@ export function WorkspaceContent(props: Props) {
   const selected = props.selectedRecord
   const setSelected = props.onSelectRecord
   const [draft, setDraft] = useState("")
+  const [selectedOutreachLeadIds, setSelectedOutreachLeadIds] = useState<string[]>([])
 
   const projectName = (id: string) => data.projects.find((p) => p.id === id)?.name ?? "General"
   const clientName = (id: string) => data.clients.find((c) => c.id === id)?.name ?? "Prospect"
@@ -80,13 +92,21 @@ export function WorkspaceContent(props: Props) {
     const tierALeads = data.leads.filter((l) => l.tier === "A" && (l.stage === "New" || l.stage === "Discovery"))
     const openTasks = data.tasks.filter((t) => t.status !== "Done")
     const pendingInvoices = data.invoices.filter((i) => !i.advanceReceived)
+    const todayIso = new Date().toISOString().split("T")[0]
+    const overdueFollowUps = (data.followUps || []).filter(
+      (f) => f.status !== "completed" && f.status !== "cancelled" && f.dueDate && f.dueDate < todayIso
+    )
 
     // Single Next Action Calculation
     let nextActionTitle = "Review daily pipeline & lead discovery"
     let nextActionContext = "All urgent queues are clear. Discover new leads or run batch outreach."
     let nextActionTarget: [Environment, string] = ["Revenue", "Lead CRM"]
 
-    if (pendingApprovals.length > 0) {
+    if (overdueFollowUps.length > 0) {
+      nextActionTitle = `${overdueFollowUps.length} overdue follow-up(s) need attention`
+      nextActionContext = `Next overdue: ${overdueFollowUps[0].reminderNote} (due ${overdueFollowUps[0].dueDate}).`
+      nextActionTarget = ["Revenue", "Communication centre"]
+    } else if (pendingApprovals.length > 0) {
       nextActionTitle = `Approve ${pendingApprovals[0].title}`
       nextActionContext = `High impact approval waiting for ${pendingApprovals[0].action}.`
       nextActionTarget = ["My Day", "Approvals"]
@@ -426,6 +446,8 @@ export function WorkspaceContent(props: Props) {
         setQuery={setQuery}
         selected={selected}
         setSelected={setSelected}
+        selectedOutreachLeadIds={selectedOutreachLeadIds}
+        setSelectedOutreachLeadIds={setSelectedOutreachLeadIds}
       />
     )
   }
@@ -751,712 +773,60 @@ function RevenueWorkspace(
     setQuery: (s: string) => void
     selected: string | null
     setSelected: (s: string | null) => void
+    selectedOutreachLeadIds: string[]
+    setSelectedOutreachLeadIds: (ids: string[]) => void
   }
 ) {
-  const { data, workspace, query, setQuery, selected, setSelected, onImportLeads, onCreateLead, onUpdateLead, onUpdateInvoice } = props
-
-  // CRM Modals
-  const [importOpen, setImportOpen] = useState(false)
-  const [csvRawText, setCsvRawText] = useState("")
-  const [csvPreview, setCsvPreview] = useState<{ headers: string[]; previewRows: string[][]; detectedMapping: Record<string, string>; totalRows: number } | null>(null)
-  const [dedupeReport, setDedupeReport] = useState<any>(null)
-
-  const [addLeadOpen, setAddLeadOpen] = useState(false)
-  const [newLeadForm, setNewLeadForm] = useState({
-    company: "",
-    contact: "",
-    phone: "",
-    website: "",
-    city: "Ahmedabad",
-    category: "General Commercial",
-    value: 25000,
-    notes: "",
-  })
-
-  // Objection Bank State in Lead Details
-  const [selectedObjection, setSelectedObjection] = useState<ObjectionCategory>("ALREADY_HAVE_AGENCY")
-  const [copiedPitch, setCopiedPitch] = useState(false)
-  const [copiedScript, setCopiedScript] = useState(false)
+  const { data, workspace, selectedOutreachLeadIds, setSelectedOutreachLeadIds, onUpdateInvoice } = props
 
   // Invoice Payment & UTR State
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null)
   const [utrInput, setUtrInput] = useState("")
   const [utrNotice, setUtrNotice] = useState("")
 
-  const leads = data.leads.filter((lead) =>
-    `${lead.company} ${lead.contact} ${lead.city || ""} ${lead.category || ""} ${lead.source || ""} ${lead.stage}`.toLowerCase().includes(query.toLowerCase())
-  )
-
-  const selectedLead = data.leads.find((lead) => lead.id === selected) || data.leads[0] || {
-    id: "lead-new",
-    company: "Select or Create a Lead",
-    contact: "No contact",
-    source: "Manual",
-    stage: "New",
-    value: 0,
-    phone: "",
-    city: "Ahmedabad",
-    category: "",
-    campaignId: "campaign-general",
-  }
-
   const invoicesTotal = data.invoices.reduce((total, invoice) => total + invoice.amount, 0)
 
-  // CSV Drag and Drop / Paste Handler
-  const handleCsvTextChange = (text: string) => {
-    setCsvRawText(text)
-    if (!text.trim()) {
-      setCsvPreview(null)
-      setDedupeReport(null)
-      return
-    }
-    const prev = getCSVPreview(text)
-    setCsvPreview(prev)
-    const report = parseAndTriageCSV(text, data.leads)
-    setDedupeReport(report)
+  const sharedRevenueProps = {
+    workspace,
+    data,
+    selectedRecord: props.selectedRecord,
+    onSelectRecord: props.onSelectRecord,
+    onNavigate: props.onNavigate,
+    onImportLeads: props.onImportLeads,
+    onCreateLead: props.onCreateLead,
+    onUpdateLead: props.onUpdateLead,
+    onDeleteLead: props.onDeleteLead,
+    onBulkUpdateLeads: props.onBulkUpdateLeads,
+    onDispatchStateAction: props.onDispatchStateAction,
+    selectedOutreachLeadIds,
+    setSelectedOutreachLeadIds,
   }
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = (event) => {
-      const content = String(event.target?.result || "")
-      handleCsvTextChange(content)
-    }
-    reader.readAsText(file)
-  }
-
-  const executeCsvImport = () => {
-    if (!dedupeReport || dedupeReport.newLeads.length === 0) return
-    const formatted = dedupeReport.newLeads.map((l: ParsedCsvLead, idx: number) => ({
-      id: `lead-import-${Date.now()}-${idx}`,
-      company: l.company,
-      contact: l.contact,
-      phone: l.phone,
-      email: l.email,
-      website: l.website,
-      city: l.city,
-      category: l.category,
-      source: "CSV Import",
-      stage: l.stage || "New",
-      value: l.value,
-      tier: l.tier,
-      fitScore: l.fitScore,
-      triageReasons: l.triageReasons,
-      notes: l.notes,
-      campaignId: "campaign-import",
-      created: new Date().toISOString(),
-    }))
-    if (onImportLeads) onImportLeads(formatted)
-    setImportOpen(false)
-    setCsvRawText("")
-    setCsvPreview(null)
-    setDedupeReport(null)
-  }
-
-  const handleAddManualLead = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!newLeadForm.company.trim()) return
-
-    const triage = triageLead({
-      company: newLeadForm.company,
-      contact: newLeadForm.contact,
-      phone: newLeadForm.phone,
-      website: newLeadForm.website,
-      city: newLeadForm.city,
-      category: newLeadForm.category,
-      notes: newLeadForm.notes,
-    })
-
-    const newLead: Lead = {
-      id: `lead-manual-${Date.now()}`,
-      company: newLeadForm.company.trim(),
-      contact: newLeadForm.contact.trim() || "Business Owner",
-      phone: newLeadForm.phone.trim(),
-      website: newLeadForm.website.trim(),
-      city: newLeadForm.city.trim() || "Ahmedabad",
-      category: newLeadForm.category.trim(),
-      source: "Manual",
-      stage: "New",
-      value: Number(newLeadForm.value) || 25000,
-      tier: triage.tier,
-      fitScore: triage.fitScore,
-      triageReasons: triage.reasons,
-      notes: newLeadForm.notes.trim(),
-      campaignId: "campaign-local",
-      created: new Date().toISOString(),
-    }
-
-    if (onCreateLead) onCreateLead(newLead)
-    setAddLeadOpen(false)
-    setNewLeadForm({
-      company: "",
-      contact: "",
-      phone: "",
-      website: "",
-      city: "Ahmedabad",
-      category: "General Commercial",
-      value: 25000,
-      notes: "",
-    })
-  }
-
-  // 1. Lead Details Workspace
   if (workspace === "Lead details") {
-    const pitch = buildHinglishWhatsAppPitch(selectedLead)
-    const objectionScript = getPersonalizedObjectionScript(selectedObjection, selectedLead.company)
-    const cleanPhone = (selectedLead.phone || "").replace(/[^0-9]/g, "")
-    const waLink = cleanPhone ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(pitch)}` : null
-
-    return (
-      <div className="purpose-page">
-        <Heading
-          eyebrow="REVENUE / LEAD DOSSIER"
-          title={selectedLead.company}
-          detail={`${selectedLead.contact} · ${selectedLead.city || "Ahmedabad"} · ${selectedLead.category || "Commercial"} · ${money(selectedLead.value)}`}
-          action={
-            <div style={{ display: "flex", gap: "8px" }}>
-              {selectedLead.phone && (
-                <a
-                  href={`tel:${selectedLead.phone}`}
-                  className="secondary-action"
-                  style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
-                >
-                  <Phone size={14} /> Call ({selectedLead.phone})
-                </a>
-              )}
-              {waLink && (
-                <a
-                  href={waLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="primary-action"
-                  style={{ display: "inline-flex", alignItems: "center", gap: "6px", background: "#1f8a70" }}
-                >
-                  <MessageSquare size={14} /> Open WhatsApp
-                </a>
-              )}
-            </div>
-          }
-        />
-
-        {/* Triage & Fit Scoring Banner */}
-        <div className="content-columns">
-          <Card>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span className="eyebrow">ICP TRIAGE FIT SCORE</span>
-              <span
-                style={{
-                  fontSize: "11px",
-                  fontWeight: "bold",
-                  padding: "3px 8px",
-                  borderRadius: "4px",
-                  background:
-                    selectedLead.tier === "A"
-                      ? "rgba(84, 217, 199, 0.2)"
-                      : selectedLead.tier === "B"
-                      ? "rgba(56, 189, 248, 0.2)"
-                      : "rgba(224, 186, 126, 0.2)",
-                  color:
-                    selectedLead.tier === "A"
-                      ? "#54d9c7"
-                      : selectedLead.tier === "B"
-                      ? "#38bdf8"
-                      : "#e0ba7e",
-                }}
-              >
-                TIER {selectedLead.tier || "B"} · SCORE {selectedLead.fitScore ?? 75}/100
-              </span>
-            </div>
-            <h3 style={{ margin: "8px 0 4px" }}>{selectedLead.company}</h3>
-            <p style={{ fontSize: "11px", color: "#8daab9", margin: "0 0 10px" }}>
-              Phone: {selectedLead.phone || "Unspecified"} · City: {selectedLead.city || "Ahmedabad"} · Website: {selectedLead.website || "No site"}
-            </p>
-
-            <div style={{ display: "grid", gap: "6px" }}>
-              {(selectedLead.triageReasons || [
-                "Direct Indian mobile reachability verified",
-                "High-value target industry niche fit",
-                "Candidate for sub-2.0s speed optimization and WhatsApp concierge"
-              ]).map((r, i) => (
-                <div key={i} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "#b9cad2" }}>
-                  <Check size={12} style={{ color: "#54d9c7", flexShrink: 0 }} />
-                  <span>{r}</span>
-                </div>
-              ))}
-            </div>
-
-            <div style={{ marginTop: "14px", display: "flex", gap: "8px", alignItems: "center" }}>
-              <span style={{ fontSize: "11px", color: "#839ba7" }}>Move Stage:</span>
-              <select
-                value={selectedLead.stage}
-                onChange={(e) => {
-                  if (onUpdateLead) onUpdateLead(selectedLead.id, { stage: e.target.value })
-                }}
-                style={{
-                  background: "#0a1822",
-                  border: "1px solid #25414f",
-                  color: "#d9e8ed",
-                  borderRadius: "6px",
-                  padding: "4px 8px",
-                  fontSize: "11px",
-                }}
-              >
-                <option value="New">New</option>
-                <option value="Contacted">Contacted</option>
-                <option value="Qualified">Qualified</option>
-                <option value="Proposal">Proposal</option>
-                <option value="Won">Won Deal</option>
-                <option value="Lost">Lost</option>
-              </select>
-            </div>
-          </Card>
-
-          {/* 6-Line Hinglish WhatsApp Pitch */}
-          <Card>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span className="eyebrow">OUTREACH / 6-LINE HINGLISH PITCH</span>
-              <button
-                type="button"
-                className="secondary-action"
-                style={{ fontSize: "10px", padding: "4px 8px" }}
-                onClick={() => {
-                  navigator.clipboard.writeText(pitch)
-                  setCopiedPitch(true)
-                  setTimeout(() => setCopiedPitch(false), 3000)
-                }}
-              >
-                {copiedPitch ? <Check size={12} /> : <Copy size={12} />} {copiedPitch ? "Copied!" : "Copy Pitch"}
-              </button>
-            </div>
-            <pre
-              style={{
-                background: "rgba(10, 24, 34, 0.6)",
-                border: "1px solid #1b3543",
-                borderRadius: "6px",
-                padding: "12px",
-                fontSize: "11px",
-                color: "#e2eef2",
-                whiteSpace: "pre-wrap",
-                fontFamily: "inherit",
-                lineHeight: "1.6",
-                marginTop: "10px",
-              }}
-            >
-              {pitch}
-            </pre>
-          </Card>
-        </div>
-
-        {/* Indian B2B Objection Bank Drawer */}
-        <Card>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-            <div>
-              <span className="eyebrow">INDIAN B2B OBJECTION BANK</span>
-              <h3>Handling Commercial Client Objections</h3>
-            </div>
-            <button
-              type="button"
-              className="secondary-action"
-              style={{ fontSize: "10px", padding: "4px 8px" }}
-              onClick={() => {
-                navigator.clipboard.writeText(objectionScript)
-                setCopiedScript(true)
-                setTimeout(() => setCopiedScript(false), 3000)
-              }}
-            >
-              {copiedScript ? <Check size={12} /> : <Copy size={12} />} {copiedScript ? "Copied Script!" : "Copy Script"}
-            </button>
-          </div>
-
-          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "12px" }}>
-            {Object.keys(OBJECTION_BANK).map((key) => {
-              const obj = OBJECTION_BANK[key as ObjectionCategory]
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setSelectedObjection(key as ObjectionCategory)}
-                  style={{
-                    fontSize: "10px",
-                    padding: "6px 10px",
-                    borderRadius: "6px",
-                    background: selectedObjection === key ? "#184557" : "rgba(255,255,255,0.03)",
-                    border: `1px solid ${selectedObjection === key ? "#38bdf8" : "#203a49"}`,
-                    color: selectedObjection === key ? "#ffffff" : "#8daab9",
-                    cursor: "pointer",
-                  }}
-                >
-                  {obj.title}
-                </button>
-              )
-            })}
-          </div>
-
-          <div
-            style={{
-              background: "rgba(0,0,0,0.2)",
-              border: "1px solid #183340",
-              borderRadius: "6px",
-              padding: "12px",
-            }}
-          >
-            <div style={{ fontSize: "11px", color: "#e0ba7e", marginBottom: "6px" }}>
-              <b>Client says:</b> &ldquo;{OBJECTION_BANK[selectedObjection].clientObjection}&rdquo;
-            </div>
-            <div style={{ fontSize: "12px", color: "#54d9c7", lineHeight: "1.6", whiteSpace: "pre-wrap" }}>
-              {objectionScript}
-            </div>
-
-            <div style={{ marginTop: "10px", borderTop: "1px solid rgba(255,255,255,0.06)", paddingTop: "8px" }}>
-              <span style={{ fontSize: "10px", color: "#839ba7", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                Key Talking Points:
-              </span>
-              <ul style={{ margin: "4px 0 0", paddingLeft: "18px", fontSize: "11px", color: "#8daab9" }}>
-                {OBJECTION_BANK[selectedObjection].talkingPoints.map((tp, idx) => (
-                  <li key={idx}>{tp}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </Card>
-      </div>
-    )
+    return <LeadDetailsWorkspace {...sharedRevenueProps} />
   }
 
-  // 2. Lead CRM Workspace (with CSV Import, Export, and Add Lead)
   if (workspace === "Lead CRM" || workspace === "Lead discovery") {
-    return (
-      <div className="purpose-page">
-        <Heading
-          eyebrow="REVENUE / CRM"
-          title="Lead CRM"
-          detail="Shared commercial lead book with Indian phone normalization, ICP Fit Scoring, CSV Import/Export, and WhatsApp outreach."
-          action={
-            <div style={{ display: "flex", gap: "8px" }}>
-              <button
-                type="button"
-                className="secondary-action"
-                onClick={() => {
-                  const csvData = exportLeadsToCSV(data.leads)
-                  triggerDownload(csvData, `thalos-leads-${new Date().toISOString().split("T")[0]}.csv`)
-                }}
-                disabled={data.leads.length === 0}
-                style={{ fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "6px" }}
-              >
-                <Download size={14} /> Export CSV
-              </button>
-              <button
-                type="button"
-                className="secondary-action"
-                onClick={() => setImportOpen(true)}
-                style={{ fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "6px" }}
-              >
-                <Upload size={14} /> Import CSV
-              </button>
-              <button
-                type="button"
-                className="primary-action"
-                onClick={() => setAddLeadOpen(true)}
-                style={{ fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "6px" }}
-              >
-                <Plus size={14} /> Add Lead
-              </button>
-            </div>
-          }
-        />
-
-        {/* CSV Import Modal */}
-        {importOpen && (
-          <div
-            style={{
-              position: "fixed",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              background: "rgba(0,0,0,0.8)",
-              zIndex: 100,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "20px",
-            }}
-          >
-            <div
-              style={{
-                background: "#0c1720",
-                border: "1px solid #1c3c4c",
-                borderRadius: "10px",
-                width: "100%",
-                maxWidth: "680px",
-                maxHeight: "90vh",
-                overflowY: "auto",
-                padding: "20px",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
-                <div>
-                  <span className="eyebrow">IMPORT WIZARD</span>
-                  <h3 style={{ margin: "2px 0 0" }}>Import CSV Spreadsheet</h3>
-                </div>
-                <button type="button" className="icon-button" onClick={() => setImportOpen(false)}>
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div style={{ display: "grid", gap: "12px" }}>
-                <label className="form-field">
-                  <span style={{ fontSize: "10px", color: "#8daab9" }}>Upload .csv or .tsv file</span>
-                  <input type="file" accept=".csv,.tsv,.txt" onChange={handleFileUpload} />
-                </label>
-
-                <label className="form-field">
-                  <span style={{ fontSize: "10px", color: "#8daab9" }}>Or Paste Raw CSV Data</span>
-                  <textarea
-                    rows={4}
-                    placeholder="Company, Contact, Phone, Website, City, Value..."
-                    value={csvRawText}
-                    onChange={(e) => handleCsvTextChange(e.target.value)}
-                    style={{ fontSize: "11px", fontFamily: "monospace" }}
-                  />
-                </label>
-
-                {csvPreview && (
-                  <div style={{ background: "rgba(255,255,255,0.02)", padding: "10px", borderRadius: "6px", border: "1px solid #1c3846" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", marginBottom: "6px" }}>
-                      <span><b>Detected Columns:</b> {Object.keys(csvPreview.detectedMapping).join(", ") || "Auto-mapping"}</span>
-                      <span style={{ color: "#54d9c7" }}>Total Rows: {csvPreview.totalRows}</span>
-                    </div>
-
-                    {dedupeReport && (
-                      <div style={{ fontSize: "11px", padding: "6px 8px", background: "rgba(84, 217, 199, 0.08)", borderRadius: "4px", color: "#54d9c7", marginBottom: "8px" }}>
-                        ✓ Ready to import <b>{dedupeReport.newLeads.length}</b> new leads ({dedupeReport.duplicates.length} duplicate/empty rows skipped).
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "10px" }}>
-                  <button type="button" className="secondary-action" onClick={() => setImportOpen(false)}>
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="primary-action"
-                    disabled={!dedupeReport || dedupeReport.newLeads.length === 0}
-                    onClick={executeCsvImport}
-                  >
-                    Import {dedupeReport?.newLeads?.length || 0} Leads
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Add Lead Modal */}
-        {addLeadOpen && (
-          <div
-            style={{
-              position: "fixed",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              background: "rgba(0,0,0,0.8)",
-              zIndex: 100,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "20px",
-            }}
-          >
-            <form
-              onSubmit={handleAddManualLead}
-              style={{
-                background: "#0c1720",
-                border: "1px solid #1c3c4c",
-                borderRadius: "10px",
-                width: "100%",
-                maxWidth: "520px",
-                padding: "20px",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
-                <div>
-                  <span className="eyebrow">NEW LEAD</span>
-                  <h3 style={{ margin: "2px 0 0" }}>Add Commercial Lead</h3>
-                </div>
-                <button type="button" className="icon-button" onClick={() => setAddLeadOpen(false)}>
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div style={{ display: "grid", gap: "10px" }}>
-                <label className="form-field">
-                  <span style={{ fontSize: "10px", color: "#8daab9" }}>Company Name *</span>
-                  <input
-                    required
-                    placeholder="e.g. Shalby Dental Clinic"
-                    value={newLeadForm.company}
-                    onChange={(e) => setNewLeadForm({ ...newLeadForm, company: e.target.value })}
-                  />
-                </label>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Contact Person</span>
-                    <input
-                      placeholder="e.g. Dr. Patel"
-                      value={newLeadForm.contact}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, contact: e.target.value })}
-                    />
-                  </label>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Mobile Phone (+91)</span>
-                    <input
-                      placeholder="e.g. 9825012345"
-                      value={newLeadForm.phone}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, phone: e.target.value })}
-                    />
-                  </label>
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>City</span>
-                    <input
-                      placeholder="Ahmedabad"
-                      value={newLeadForm.city}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, city: e.target.value })}
-                    />
-                  </label>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Category / Industry</span>
-                    <input
-                      placeholder="e.g. Clinic / Doctor"
-                      value={newLeadForm.category}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, category: e.target.value })}
-                    />
-                  </label>
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Website URL</span>
-                    <input
-                      placeholder="https://..."
-                      value={newLeadForm.website}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, website: e.target.value })}
-                    />
-                  </label>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Potential Deal Value (₹)</span>
-                    <input
-                      type="number"
-                      placeholder="25000"
-                      value={newLeadForm.value}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, value: Number(e.target.value) })}
-                    />
-                  </label>
-                </div>
-
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "12px" }}>
-                  <button type="button" className="secondary-action" onClick={() => setAddLeadOpen(false)}>
-                    Cancel
-                  </button>
-                  <button type="submit" className="primary-action">
-                    Save Lead
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        )}
-
-        <Card>
-          <div className="toolbar-row">
-            <label className="search-box">
-              <Search size={15} />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                aria-label="Search leads"
-                placeholder="Search leads by company, contact, city, stage…"
-              />
-            </label>
-            <span style={{ fontSize: "11px", color: "#8daab9" }}>{leads.length} Active Records</span>
-          </div>
-
-          <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
-            {leads.map((lead) => (
-              <button
-                className="linked-row"
-                key={lead.id}
-                onClick={() => {
-                  setSelected(lead.id)
-                  props.onNavigate("Revenue", "Lead details")
-                }}
-                style={{ textAlign: "left", display: "flex", alignItems: "center", justifyContent: "space-between" }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <span className="round-icon cyan">{lead.company[0]}</span>
-                  <div>
-                    <b>{lead.company} · {lead.contact}</b>
-                    <small>
-                      {lead.city || "Ahmedabad"} · {lead.phone || "No phone"} · {money(lead.value)}
-                    </small>
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <span
-                    style={{
-                      fontSize: "9px",
-                      fontWeight: "bold",
-                      padding: "2px 6px",
-                      borderRadius: "4px",
-                      background:
-                        lead.tier === "A"
-                          ? "rgba(84, 217, 199, 0.15)"
-                          : lead.tier === "B"
-                          ? "rgba(56, 189, 248, 0.15)"
-                          : "rgba(224, 186, 126, 0.15)",
-                      color:
-                        lead.tier === "A"
-                          ? "#54d9c7"
-                          : lead.tier === "B"
-                          ? "#38bdf8"
-                          : "#e0ba7e",
-                    }}
-                  >
-                    TIER {lead.tier || "B"} ({lead.fitScore || 75})
-                  </span>
-                  <span className="row-status">{lead.stage}</span>
-                  <ArrowRight size={14} />
-                </div>
-              </button>
-            ))}
-
-            {leads.length === 0 && (
-              <div style={{ textAlign: "center", padding: "24px 0", color: "#8daab9" }}>
-                <p>No leads found in CRM.</p>
-                <button
-                  type="button"
-                  className="primary-action"
-                  onClick={() => setImportOpen(true)}
-                  style={{ marginTop: "8px" }}
-                >
-                  <Upload size={14} style={{ marginRight: 6 }} /> Import Your First CSV
-                </button>
-              </div>
-            )}
-          </div>
-        </Card>
-      </div>
-    )
+    return <LeadCrmWorkspace {...sharedRevenueProps} />
   }
 
-  // 3. Proposals & Invoices (with Live NPCI UPI QR & 12-Digit Bank UTR Advance Gate)
+  if (workspace === "Sales pipeline") {
+    return <SalesPipelineWorkspace {...sharedRevenueProps} />
+  }
+
+  if (workspace === "Outreach studio") {
+    return <OutreachStudioWorkspace {...sharedRevenueProps} />
+  }
+
+  if (workspace === "Communication centre") {
+    return <CommunicationCentreWorkspace {...sharedRevenueProps} />
+  }
+
+  if (workspace === "Overview" || workspace === "Revenue intelligence") {
+    return <RevenueOverviewWorkspace {...sharedRevenueProps} />
+  }
+
+  // Proposals & Invoices (with Live NPCI UPI QR & 12-Digit Bank UTR Advance Gate)
   if (workspace === "Proposals & invoices" || workspace === "Finance") {
     const activeInvoice = data.invoices.find((i) => i.id === selectedInvoiceId) || data.invoices[0] || {
       id: "invoice-sample",
@@ -1657,44 +1027,8 @@ function RevenueWorkspace(
     )
   }
 
-  // Fallback for other Revenue workspaces
-  return (
-    <div className="purpose-page">
-      <Heading
-        eyebrow={`REVENUE / ${workspace.toUpperCase()}`}
-        title={workspace}
-        detail="Opportunity and commercial momentum engine."
-      />
-      <Card>
-        <div className="toolbar-row">
-          <label className="search-box">
-            <Search size={15} />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search records…" />
-          </label>
-        </div>
-        <div style={{ display: "grid", gap: "6px" }}>
-          {leads.map((lead) => (
-            <button
-              className="linked-row"
-              key={lead.id}
-              onClick={() => {
-                setSelected(lead.id)
-                props.onNavigate("Revenue", "Lead details")
-              }}
-            >
-              <span className="round-icon cyan">{lead.company[0]}</span>
-              <span>
-                <b>{lead.company} · {lead.contact}</b>
-                <small>{lead.city || "Ahmedabad"} · {money(lead.value)}</small>
-              </span>
-              <span className="row-status">{lead.stage}</span>
-              <ArrowRight size={14} />
-            </button>
-          ))}
-        </div>
-      </Card>
-    </div>
-  )
+  // Fallback for any other Revenue workspace
+  return <RevenueOverviewWorkspace {...sharedRevenueProps} />
 }
 
 function clientNameFor(data: DemoState, id: string) {

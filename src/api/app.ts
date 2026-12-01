@@ -15,6 +15,8 @@ import { getSupabase } from '../lib/supabase.js';
 // Routes
 import authRoutes from './routes/auth.js';
 import leadsRoutes from './routes/leads.js';
+import outreachRoutes from './routes/outreach.js';
+import followUpsRoutes from './routes/followUps.js';
 import clientsRoutes from './routes/clients.js';
 import financeRoutes from './routes/finance.js';
 import knowledgeRoutes from './routes/knowledge.js';
@@ -146,6 +148,8 @@ export function createApp(): Express {
   // ── Protected routes ────────────────────────────────────────
   app.use('/api/intelligence', requireAuth, intelligenceRoutes);
   app.use('/api/leads', requireAuth, leadsRoutes);
+  app.use('/api/outreach', requireAuth, outreachRoutes);
+  app.use('/api/follow-ups', requireAuth, followUpsRoutes);
   app.use('/api/clients', requireAuth, clientsRoutes);
   app.use('/api/finance', requireAuth, financeRoutes);
   app.use('/api/knowledge', requireAuth, knowledgeRoutes);

@@ -150,9 +150,20 @@ export async function getDailyBrief(): Promise<{ brief: string; generated_at: st
 
 // ── Leads CRM ─────────────────────────────────────────────────────────────
 
-export async function fetchBackendLeads(stage?: string): Promise<{ leads: any[]; total: number }> {
-  const q = stage ? `?stage=${encodeURIComponent(stage)}` : ""
-  return apiFetch(`/api/leads${q}`)
+export async function fetchBackendLeads(params?: string | Record<string, string | number | undefined>): Promise<{ leads: any[]; total: number }> {
+  if (typeof params === "string") {
+    const q = params ? `?stage=${encodeURIComponent(params)}` : ""
+    return apiFetch(`/api/leads${q}`)
+  }
+  if (params && typeof params === "object") {
+    const sp = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== "") sp.set(k, String(v))
+    })
+    const qs = sp.toString()
+    return apiFetch(`/api/leads${qs ? `?${qs}` : ""}`)
+  }
+  return apiFetch("/api/leads")
 }
 
 export async function createBackendLead(lead: any): Promise<{ lead: any }> {
@@ -166,6 +177,213 @@ export async function updateBackendLead(id: string, updates: any): Promise<{ lea
   return apiFetch(`/api/leads/${id}`, {
     method: "PATCH",
     body: JSON.stringify(updates),
+  })
+}
+
+export async function deleteBackendLead(id: string): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch(`/api/leads/${id}`, {
+    method: "DELETE",
+  })
+}
+
+export async function bulkUpdateBackendLeads(payload: {
+  lead_ids: string[]
+  stage?: string
+  priority?: string
+  add_tags?: string[]
+  remove_tags?: string[]
+}): Promise<{ updated_count: number; leads: any[] }> {
+  return apiFetch("/api/leads/bulk", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function previewBackendLeadImport(payload: {
+  file?: File
+  raw_text?: string
+  filename?: string
+  column_mapping?: Record<string, string>
+}): Promise<{ preview: any }> {
+  if (payload.file) {
+    const fd = new FormData()
+    fd.append("file", payload.file)
+    if (payload.column_mapping) fd.append("column_mapping", JSON.stringify(payload.column_mapping))
+    return apiFetch("/api/leads/import/preview", { method: "POST", body: fd })
+  }
+  return apiFetch("/api/leads/import/preview", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function executeBackendLeadImport(payload: {
+  file?: File
+  raw_text?: string
+  filename?: string
+  column_mapping?: Record<string, string>
+  duplicate_policy?: "skip" | "update_existing" | "create_anyway"
+}): Promise<{ results: any; execution: any }> {
+  if (payload.file) {
+    const fd = new FormData()
+    fd.append("file", payload.file)
+    if (payload.column_mapping) fd.append("column_mapping", JSON.stringify(payload.column_mapping))
+    if (payload.duplicate_policy) fd.append("duplicate_policy", payload.duplicate_policy)
+    return apiFetch("/api/leads/import", { method: "POST", body: fd })
+  }
+  return apiFetch("/api/leads/import", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function fetchBackendLeadImports(): Promise<{ imports: any[] }> {
+  return apiFetch("/api/leads/imports")
+}
+
+// ── Outreach Engine & Attachments ─────────────────────────────────────────
+
+export async function fetchOutreachTemplates(): Promise<{ templates: any[] }> {
+  return apiFetch("/api/outreach/templates")
+}
+
+export async function createOutreachTemplate(payload: {
+  name: string
+  category?: string
+  channel?: "whatsapp" | "email"
+  subject?: string
+  body: string
+}): Promise<{ template: any }> {
+  return apiFetch("/api/outreach/templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function fetchOutreachAttachments(): Promise<{ attachments: any[] }> {
+  return apiFetch("/api/outreach/attachments")
+}
+
+export async function uploadOutreachAttachment(file: File, category: "flyer" | "brochure" | "document" = "flyer"): Promise<{ attachment: any }> {
+  const fd = new FormData()
+  fd.append("file", file)
+  fd.append("category", category)
+  return apiFetch("/api/outreach/attachments", {
+    method: "POST",
+    body: fd,
+  })
+}
+
+export async function fetchOutreachCampaigns(): Promise<{ campaigns: any[] }> {
+  return apiFetch("/api/outreach/campaigns")
+}
+
+export async function createOutreachCampaign(payload: {
+  name: string
+  description?: string
+  channel?: "whatsapp" | "email"
+  template_id?: string | null
+  attachment_id?: string | null
+  filters?: Record<string, unknown>
+  recipient_lead_ids?: string[]
+  scheduled_for?: string | null
+}): Promise<{ campaign: any }> {
+  return apiFetch("/api/outreach/campaigns", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function composeOutreachMessages(payload: {
+  lead_ids: string[]
+  raw_body: string
+  subject?: string
+  channel?: "whatsapp" | "email"
+  campaign_id?: string | null
+  template_id?: string | null
+  attachment_id?: string | null
+  custom_variables?: Record<string, string>
+  scheduled_for?: string | null
+  submit_for_approval?: boolean
+}): Promise<{ messages: any[]; blocked_for_missing_variables: any[] }> {
+  return apiFetch("/api/outreach/messages/compose", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function fetchOutreachHistory(filters?: { lead_id?: string; campaign_id?: string }): Promise<{ history: any[] }> {
+  const sp = new URLSearchParams()
+  if (filters?.lead_id) sp.set("lead_id", filters.lead_id)
+  if (filters?.campaign_id) sp.set("campaign_id", filters.campaign_id)
+  const qs = sp.toString()
+  return apiFetch(`/api/outreach/history${qs ? `?${qs}` : ""}`)
+}
+
+export async function approveOutreachMessageApi(id: string): Promise<{ message: any }> {
+  return apiFetch(`/api/outreach/messages/${id}/approve`, { method: "POST" })
+}
+
+export async function openOutreachWhatsAppApi(id: string): Promise<{ message: any; wa_link: string; user_initiated: boolean; notice: string }> {
+  return apiFetch(`/api/outreach/messages/${id}/open-whatsapp`, { method: "POST" })
+}
+
+export async function markOutreachContactedApi(id: string, notes = ""): Promise<{ message: any }> {
+  return apiFetch(`/api/outreach/messages/${id}/mark-contacted`, {
+    method: "POST",
+    body: JSON.stringify({ notes }),
+  })
+}
+
+export async function recordOutreachResponseApi(
+  id: string,
+  payload: {
+    response_status: string
+    response_text?: string
+    next_action?: string
+    follow_up_date?: string
+    follow_up_reason?: string
+    follow_up_priority?: string
+  }
+): Promise<{ message: any; follow_up?: any }> {
+  return apiFetch(`/api/outreach/messages/${id}/record-response`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+// ── Follow-ups ────────────────────────────────────────────────────────────
+
+export async function fetchFollowUps(params?: { status?: string; entity_id?: string; overdue_only?: boolean }): Promise<{ follow_ups: any[]; overdue_count: number }> {
+  const sp = new URLSearchParams()
+  if (params?.status) sp.set("status", params.status)
+  if (params?.entity_id) sp.set("entity_id", params.entity_id)
+  if (params?.overdue_only) sp.set("overdue_only", "true")
+  const qs = sp.toString()
+  return apiFetch(`/api/follow-ups${qs ? `?${qs}` : ""}`)
+}
+
+export async function scheduleFollowUpApi(payload: {
+  entity_type: "lead" | "client" | "task" | "project"
+  entity_id: string
+  due_date: string
+  due_time?: string
+  reminder_note: string
+  reason?: string
+  priority?: "low" | "medium" | "high" | "urgent"
+  previous_communication_id?: string | null
+  next_action?: string
+}): Promise<{ follow_up: any }> {
+  return apiFetch("/api/follow-ups", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function completeFollowUpApi(id: string, notes = "", nextAction?: string): Promise<{ follow_up: any }> {
+  return apiFetch(`/api/follow-ups/${id}/complete`, {
+    method: "PATCH",
+    body: JSON.stringify({ notes, next_action: nextAction }),
   })
 }
 

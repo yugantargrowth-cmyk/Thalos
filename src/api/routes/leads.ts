@@ -1,23 +1,60 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { body, query, param, validationResult } from 'express-validator';
+import multer from 'multer';
 import { getSupabase } from '../../lib/supabase.js';
 import { audit } from '../../lib/audit.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { crmService, normalisePhone } from '../../business/crmService.js';
+import { uploadLimiter } from '../middleware/rateLimit.js';
+import {
+  crmService,
+  normalisePhone,
+  VALID_LEAD_STAGES,
+  VALID_LEAD_PRIORITIES,
+} from '../../business/crmService.js';
 import { reportingService } from '../../business/reportingService.js';
+import { leadImportService, type DuplicatePolicy } from '../../business/leadImportService.js';
 
 const router = Router();
 
-const VALID_STAGES = [
-  'new','researching','outreach_drafted','contacted','follow_up',
-  'qualified','proposal_sent','negotiating','won','lost','unqualified',
-];
+const importUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const name = file.originalname.toLowerCase();
+    const ok =
+      name.endsWith('.csv') ||
+      name.endsWith('.tsv') ||
+      name.endsWith('.txt') ||
+      name.endsWith('.xlsx') ||
+      name.endsWith('.xls') ||
+      file.mimetype.includes('csv') ||
+      file.mimetype.includes('spreadsheet') ||
+      file.mimetype.includes('excel') ||
+      file.mimetype === 'text/plain';
+    if (ok) cb(null, true);
+    else cb(new Error(`Unsupported import file type: ${file.originalname}`));
+  },
+});
 
-// ── List leads ───────────────────────────────────────────────
+function getWorkspaceId(req: Request): string {
+  const raw = req.headers['x-workspace-id'];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  const clean = (val || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
+  return clean || 'default';
+}
+
+// ── List leads (search, filter, sort, pagination) ────────────
 router.get(
   '/',
-  query('stage').optional().isIn(VALID_STAGES),
+  query('stage').optional().isIn(VALID_LEAD_STAGES),
+  query('priority').optional().isIn(VALID_LEAD_PRIORITIES),
+  query('tier').optional().isIn(['A', 'B', 'C', 'D']),
+  query('location').optional().isString().trim(),
+  query('industry').optional().isString().trim(),
+  query('tag').optional().isString().trim(),
+  query('sort_by').optional().isIn(['created_at', 'score', 'name', 'priority', 'follow_up_date', 'last_contacted_at']),
+  query('sort_dir').optional().isIn(['asc', 'desc']),
   query('limit').optional().isInt({ min: 1, max: 200 }).toInt(),
   query('offset').optional().isInt({ min: 0 }).toInt(),
   query('search').optional().isString().trim(),
@@ -28,12 +65,46 @@ router.get(
       return;
     }
 
-    const supabase = getSupabase();
+    const hasAdvancedFilter = Boolean(
+      req.query.priority ||
+      req.query.location ||
+      req.query.industry ||
+      req.query.tag ||
+      req.query.tier ||
+      req.query.sort_by ||
+      req.headers['x-workspace-id']
+    );
+
     const limit = (req.query.limit as unknown as number) ?? 50;
     const offset = (req.query.offset as unknown as number) ?? 0;
     const stage = req.query.stage as string | undefined;
     const search = req.query.search as string | undefined;
 
+    if (hasAdvancedFilter) {
+      try {
+        const result = await crmService.listLeads({
+          stage,
+          priority: req.query.priority as string | undefined,
+          location: req.query.location as string | undefined,
+          industry: req.query.industry as string | undefined,
+          tag: req.query.tag as string | undefined,
+          tier: req.query.tier as string | undefined,
+          search,
+          sort_by: (req.query.sort_by as any) ?? 'created_at',
+          sort_dir: (req.query.sort_dir as any) ?? 'desc',
+          limit,
+          offset,
+          workspace_id: getWorkspaceId(req),
+        });
+        res.json({ leads: result.leads, total: result.total, limit, offset });
+        return;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new AppError(500, 'Failed to fetch leads', msg);
+      }
+    }
+
+    const supabase = getSupabase();
     let q = supabase
       .from('leads')
       .select('*', { count: 'exact' })
@@ -61,7 +132,131 @@ router.get('/report', async (_req: Request, res: Response): Promise<void> => {
   }
 });
 
-// ── Get single lead with activities ──────────────────────────
+// ── Import History ───────────────────────────────────────────
+router.get('/imports', async (req: Request, res: Response): Promise<void> => {
+  const limit = parseInt(req.query.limit as string, 10) || 25;
+  const imports = await leadImportService.listImports(getWorkspaceId(req), limit);
+  res.json({ imports });
+});
+
+// ── Export Leads CSV ─────────────────────────────────────────
+router.get('/export', async (req: Request, res: Response): Promise<void> => {
+  const result = await crmService.listLeads({
+    stage: req.query.stage as string | undefined,
+    location: req.query.location as string | undefined,
+    industry: req.query.industry as string | undefined,
+    limit: 2000,
+    offset: 0,
+    workspace_id: getWorkspaceId(req),
+  });
+
+  const headers = [
+    'Name', 'Contact', 'Phone', 'WhatsApp', 'Email', 'Website',
+    'Industry', 'Location', 'Stage', 'Priority', 'Score', 'Tier',
+    'Tags', 'Notes', 'Last Contacted', 'Next Follow-up',
+  ];
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csvRows = [
+    headers.join(','),
+    ...result.leads.map((l) =>
+      [
+        esc(l.name),
+        esc(l.contact_name),
+        esc(l.phone),
+        esc(l.whatsapp_number ?? l.phone),
+        esc(l.email),
+        esc(l.website),
+        esc(l.industry),
+        esc(l.location),
+        esc(l.stage),
+        esc(l.priority ?? 'medium'),
+        esc(l.score ?? ''),
+        esc(l.tier ?? ''),
+        esc(Array.isArray(l.tags) ? l.tags.join('|') : ''),
+        esc(l.notes),
+        esc(l.last_contacted_at),
+        esc(l.follow_up_date),
+      ].join(',')
+    ),
+  ];
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="thalos-leads-${new Date().toISOString().split('T')[0]}.csv"`);
+  res.send(csvRows.join('\n'));
+});
+
+// ── Preview CSV / Excel Import ───────────────────────────────
+router.post(
+  '/import/preview',
+  uploadLimiter,
+  importUpload.single('file'),
+  async (req: Request, res: Response): Promise<void> => {
+    const filename = req.file?.originalname || req.body?.filename || 'leads.csv';
+    const rawText = req.body?.raw_text as string | undefined;
+    let customMapping: Record<string, string> | undefined;
+
+    if (req.body?.column_mapping) {
+      try {
+        customMapping = typeof req.body.column_mapping === 'string'
+          ? JSON.parse(req.body.column_mapping)
+          : req.body.column_mapping;
+      } catch {
+        res.status(400).json({ error: 'Invalid column_mapping JSON' });
+        return;
+      }
+    }
+
+    if (!req.file?.buffer && !rawText?.trim()) {
+      res.status(400).json({ error: 'Provide either a CSV/Excel file or raw_text' });
+      return;
+    }
+
+    const preview = await leadImportService.previewImport({
+      filename,
+      buffer: req.file?.buffer,
+      rawText,
+      customMapping,
+      workspaceId: getWorkspaceId(req),
+    });
+
+    res.json({ preview });
+  }
+);
+
+// ── Bulk Lead Operations ─────────────────────────────────────
+router.post(
+  '/bulk',
+  body('lead_ids').isArray({ min: 1, max: 200 }),
+  body('stage').optional().isIn(VALID_LEAD_STAGES),
+  body('priority').optional().isIn(VALID_LEAD_PRIORITIES),
+  body('add_tags').optional().isArray(),
+  body('remove_tags').optional().isArray(),
+  body('assigned_agent').optional().isString(),
+  async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return;
+    }
+
+    const result = await crmService.bulkUpdateLeads(
+      req.body.lead_ids,
+      {
+        stage: req.body.stage,
+        priority: req.body.priority,
+        add_tags: req.body.add_tags,
+        remove_tags: req.body.remove_tags,
+        assigned_agent: req.body.assigned_agent,
+      },
+      getWorkspaceId(req),
+      req.auth?.sub ?? 'founder'
+    );
+
+    res.json(result);
+  }
+);
+
+// ── Get single lead with activities, outreach & follow-ups ───
 router.get(
   '/:id',
   param('id').isUUID(),
@@ -81,22 +276,33 @@ router.get(
 
     if (error || !lead) throw new AppError(404, 'Lead not found');
 
-    const { data: activities } = await supabase
-      .from('lead_activities')
-      .select('*')
-      .eq('lead_id', req.params.id)
-      .order('created_at', { ascending: false })
-      .limit(50);
+    const [activitiesRes, followUpsRes, outreachRes] = await Promise.all([
+      supabase
+        .from('lead_activities')
+        .select('*')
+        .eq('lead_id', req.params.id)
+        .order('created_at', { ascending: false })
+        .limit(50),
+      supabase
+        .from('follow_ups')
+        .select('*')
+        .eq('entity_type', 'lead')
+        .eq('entity_id', req.params.id)
+        .order('due_date', { ascending: true }),
+      supabase
+        .from('outreach_messages')
+        .select('*')
+        .eq('lead_id', req.params.id)
+        .order('created_at', { ascending: false })
+        .limit(50),
+    ]);
 
-    const { data: followUps } = await supabase
-      .from('follow_ups')
-      .select('*')
-      .eq('entity_type', 'lead')
-      .eq('entity_id', req.params.id)
-      .eq('status', 'pending')
-      .order('due_date', { ascending: true });
-
-    res.json({ lead, activities: activities ?? [], follow_ups: followUps ?? [] });
+    res.json({
+      lead,
+      activities: activitiesRes.data ?? [],
+      follow_ups: followUpsRes.data ?? [],
+      outreach_messages: outreachRes.data ?? [],
+    });
   }
 );
 
@@ -104,13 +310,18 @@ router.get(
 router.post(
   '/',
   body('name').isString().trim().isLength({ min: 2, max: 200 }),
-  body('phone').isString().trim().matches(/^\+?[0-9]{7,15}$/),
+  body('phone').isString().trim().matches(/^\+?[0-9\s()-]{7,20}$/),
+  body('whatsapp_number').optional({ nullable: true }).isString().trim(),
+  body('contact_name').optional({ nullable: true }).isString().trim(),
   body('source').optional().isString(),
-  body('email').optional().isEmail().normalizeEmail(),
-  body('industry').optional().isString().trim(),
-  body('location').optional().isString().trim(),
-  body('website').optional().isURL(),
-  body('notes').optional().isString().trim(),
+  body('stage').optional().isIn(VALID_LEAD_STAGES),
+  body('priority').optional().isIn(VALID_LEAD_PRIORITIES),
+  body('email').optional({ values: 'falsy' }).isEmail().normalizeEmail(),
+  body('industry').optional({ nullable: true }).isString().trim(),
+  body('location').optional({ nullable: true }).isString().trim(),
+  body('website').optional({ values: 'falsy' }).isURL(),
+  body('notes').optional({ nullable: true }).isString().trim(),
+  body('tags').optional().isArray(),
   async (req: Request, res: Response): Promise<void> => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
@@ -139,13 +350,21 @@ router.post(
     try {
       const lead = await crmService.createLead({
         name: req.body.name,
+        contact_name: req.body.contact_name ?? null,
         phone: normalised,
+        whatsapp_number: req.body.whatsapp_number ?? undefined,
         email: req.body.email ?? null,
         source: req.body.source ?? 'manual',
+        stage: req.body.stage ?? 'new',
+        priority: req.body.priority ?? 'medium',
         industry: req.body.industry ?? null,
         location: req.body.location ?? null,
         website: req.body.website ?? null,
         notes: req.body.notes ?? null,
+        tags: req.body.tags,
+        estimated_value: req.body.estimated_value ?? null,
+        owner_id: req.auth?.sub ?? 'owner',
+        workspace_id: getWorkspaceId(req),
       }, req.auth?.sub ?? 'system');
 
       res.status(201).json({ lead });
@@ -160,14 +379,25 @@ router.post(
 router.patch(
   '/:id',
   param('id').isUUID(),
-  body('stage').optional().isIn(VALID_STAGES),
-  body('notes').optional().isString().trim(),
-  body('next_action').optional().isString().trim(),
-  body('follow_up_date').optional().isISO8601().toDate(),
-  body('assigned_agent').optional().isString(),
+  body('name').optional().isString().trim().isLength({ min: 2, max: 200 }),
+  body('contact_name').optional({ nullable: true }).isString().trim(),
+  body('phone').optional().isString().trim(),
+  body('whatsapp_number').optional({ nullable: true }).isString().trim(),
+  body('email').optional({ values: 'falsy' }).isEmail(),
+  body('website').optional({ nullable: true }).isString().trim(),
+  body('industry').optional({ nullable: true }).isString().trim(),
+  body('location').optional({ nullable: true }).isString().trim(),
+  body('stage').optional().isIn(VALID_LEAD_STAGES),
+  body('priority').optional().isIn(VALID_LEAD_PRIORITIES),
+  body('notes').optional({ nullable: true }).isString().trim(),
+  body('next_action').optional({ nullable: true }).isString().trim(),
+  body('follow_up_date').optional({ nullable: true }).isISO8601().toDate(),
+  body('assigned_agent').optional({ nullable: true }).isString(),
   body('score').optional().isInt({ min: 0, max: 100 }),
+  body('estimated_value').optional({ nullable: true }).isNumeric(),
   body('verified_claims').optional().isObject(),
-  body('research_status').optional().isIn(['pending','in_progress','completed','failed']),
+  body('research_status').optional().isIn(['pending', 'in_progress', 'completed', 'failed']),
+  body('tags').optional().isArray(),
   async (req: Request, res: Response): Promise<void> => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
@@ -177,8 +407,10 @@ router.patch(
 
     const supabase = getSupabase();
     const allowedFields = [
-      'stage','notes','next_action','follow_up_date','assigned_agent',
-      'score','score_reasons','verified_claims','research_status','tags',
+      'name', 'contact_name', 'phone', 'whatsapp_number', 'email', 'website',
+      'industry', 'location', 'stage', 'priority', 'notes', 'next_action',
+      'follow_up_date', 'assigned_agent', 'score', 'score_reasons', 'tier',
+      'triage_reasons', 'estimated_value', 'verified_claims', 'research_status', 'tags',
     ];
     const updates: Record<string, unknown> = {};
     for (const f of allowedFields) {
@@ -208,6 +440,32 @@ router.patch(
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('not found')) throw new AppError(404, msg);
       throw new AppError(400, 'Failed to update lead', msg);
+    }
+  }
+);
+
+// ── Delete lead (guarded with audit + workspace check) ───────
+router.delete(
+  '/:id',
+  param('id').isUUID(),
+  async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Invalid lead ID' });
+      return;
+    }
+    try {
+      const result = await crmService.deleteLead(
+        req.params.id as string,
+        getWorkspaceId(req),
+        req.auth?.sub ?? 'founder'
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('not found')) throw new AppError(404, msg);
+      if (msg.includes('Workspace isolation')) throw new AppError(403, msg);
+      throw new AppError(400, 'Failed to delete lead', msg);
     }
   }
 );
@@ -246,24 +504,75 @@ router.post(
   }
 );
 
-// ── Import leads from CSV/JSON payload ───────────────────────
+// ── Import leads from CSV/Excel/JSON payload ─────────────────
 router.post(
   '/import',
-  body('records').isArray({ min: 1, max: 500 }),
-  body('records.*.name').isString().trim().isLength({ min: 2 }),
-  body('records.*.phone').isString().trim(),
+  uploadLimiter,
+  importUpload.single('file'),
   async (req: Request, res: Response): Promise<void> => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      res.status(400).json({ error: 'Validation failed', details: errors.array() });
+    // Support enhanced CSV/Excel/JSON import with mapping & dedupe policy
+    if (req.file?.buffer || typeof req.body?.raw_text === 'string') {
+      const filename = req.file?.originalname || req.body?.filename || 'leads.csv';
+      let customMapping: Record<string, string> | undefined;
+      if (req.body?.column_mapping) {
+        try {
+          customMapping = typeof req.body.column_mapping === 'string'
+            ? JSON.parse(req.body.column_mapping)
+            : req.body.column_mapping;
+        } catch {
+          res.status(400).json({ error: 'Invalid column_mapping JSON' });
+          return;
+        }
+      }
+
+      const duplicatePolicy = (req.body?.duplicate_policy as DuplicatePolicy) || 'skip';
+      if (!['skip', 'update_existing', 'create_anyway'].includes(duplicatePolicy)) {
+        res.status(400).json({ error: 'Invalid duplicate_policy' });
+        return;
+      }
+
+      const execution = await leadImportService.executeImport({
+        filename,
+        buffer: req.file?.buffer,
+        rawText: req.body?.raw_text,
+        customMapping,
+        duplicatePolicy,
+        workspaceId: getWorkspaceId(req),
+        ownerId: req.auth?.sub ?? 'owner',
+        actor: req.auth?.sub ?? 'founder',
+      });
+
+      res.status(execution.status === 'failed' ? 400 : 207).json({
+        results: {
+          imported: execution.imported_count,
+          updated: execution.updated_count,
+          skipped: execution.duplicate_count,
+          invalid: execution.invalid_count,
+          errors: execution.errors,
+        },
+        execution,
+      });
       return;
     }
 
-    const supabase = getSupabase();
-    const records = req.body.records as Array<Record<string, string>>;
-    const results = { imported: 0, skipped: 0, errors: [] as string[] };
+    // Backward-compatible legacy JSON array import ({ records: [...] })
+    const records = req.body?.records;
+    if (!Array.isArray(records) || records.length < 1 || records.length > 500) {
+      res.status(400).json({ error: 'Validation failed', details: [{ msg: 'Provide file, raw_text, or records (1-500 items)' }] });
+      return;
+    }
 
     for (const r of records) {
+      if (!r || typeof r.name !== 'string' || r.name.trim().length < 2 || typeof r.phone !== 'string') {
+        res.status(400).json({ error: 'Validation failed', details: [{ msg: 'Each record requires name (>= 2 chars) and phone' }] });
+        return;
+      }
+    }
+
+    const supabase = getSupabase();
+    const results = { imported: 0, skipped: 0, errors: [] as string[] };
+
+    for (const r of records as Array<Record<string, string>>) {
       try {
         const phone = normalisePhone(r.phone);
         const { error } = await supabase.from('leads').insert({

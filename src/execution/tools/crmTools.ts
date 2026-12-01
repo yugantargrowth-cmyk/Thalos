@@ -85,6 +85,9 @@ export async function executeScheduleFollowUp(inputs: Record<string, unknown>): 
   const reminder_note = requireInput<string>(inputs, 'reminder_note');
   const due_time = (inputs.due_time as string | undefined) ?? null;
   const assigned_agent = (inputs.assigned_agent as string | undefined) ?? null;
+  const priority = (inputs.priority as string | undefined) ?? undefined;
+  const reason = (inputs.reason as string | undefined) ?? undefined;
+  const next_action = (inputs.next_action as string | undefined) ?? undefined;
 
   const res = await crmService.scheduleFollowUp({
     entity_type,
@@ -93,6 +96,9 @@ export async function executeScheduleFollowUp(inputs: Record<string, unknown>): 
     due_time,
     reminder_note,
     assigned_agent,
+    priority,
+    reason,
+    next_action,
   });
 
   return {
