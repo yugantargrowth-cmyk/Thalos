@@ -29,8 +29,10 @@ export type Lead = {
   contact: string;
   source: string;
   stage: string;
+  priority?: "low" | "medium" | "high" | "urgent";
   value: number;
   phone?: string;
+  whatsappNumber?: string;
   email?: string;
   website?: string;
   city?: string;
@@ -38,11 +40,19 @@ export type Lead = {
   tier?: "A" | "B" | "C" | "D";
   fitScore?: number;
   triageReasons?: string[];
+  tags?: string[];
+  owner?: string;
   notes?: string;
+  lastContactedAt?: string;
+  nextFollowUpDate?: string;
+  nextAction?: string;
+  lastOutreachStatus?: string;
+  lastResponseStatus?: string;
   clientId?: string;
   dealId?: string;
   campaignId?: string;
   created?: string;
+  updated?: string;
 }
 export type Deal = { id: string; leadId: string; name: string; amount: number; stage: string; ownerId: string }
 export type Task = { id: string; title: string; projectId: string; agentId: string; assignee: string; priority: "Urgent" | "High" | "Normal"; status: TaskStatus; due: string; description: string }
@@ -50,7 +60,94 @@ export type Approval = { id: string; title: string; agentId: string; action: str
 export type Operation = { id: string; name: string; agentId: string; status: OperationStatus; progress: number; stage: string; started: string; updated: string; error?: string }
 export type Project = { id: string; clientId: string; name: string; status: string; due: string; milestone: string; taskIds: string[]; slaHours?: number; isWipBlocked?: boolean }
 export type Document = { id: string; title: string; collection: string; source: string; updated: string; summary: string }
-export type Campaign = { id: string; name: string; agentId: string; status: string; leadIds: string[]; channel: string }
+export type Campaign = {
+  id: string;
+  name: string;
+  description?: string;
+  agentId: string;
+  status: string;
+  leadIds: string[];
+  channel: string;
+  templateId?: string | null;
+  attachmentId?: string | null;
+  recipientCount?: number;
+  scheduledFor?: string | null;
+  createdAt?: string;
+}
+export type MessageTemplate = {
+  id: string;
+  name: string;
+  category: "clinic_outreach" | "follow_up" | "proposal_nudge" | "demo_invite" | "general" | "custom";
+  channel: "whatsapp" | "email";
+  subject?: string | null;
+  body: string;
+  variables: string[];
+  isSystem?: boolean;
+}
+export type OutreachAttachment = {
+  id: string;
+  originalFilename: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  category: "flyer" | "brochure" | "document";
+  previewUrl?: string;
+  createdAt: string;
+}
+export type OutreachMessage = {
+  id: string;
+  campaignId?: string | null;
+  leadId: string;
+  templateId?: string | null;
+  attachmentId?: string | null;
+  channel: "whatsapp" | "email";
+  recipientPhone?: string | null;
+  recipientEmail?: string | null;
+  subject?: string | null;
+  rawBody: string;
+  renderedBody: string;
+  missingVariables: string[];
+  status: "draft" | "pending_approval" | "approved" | "rejected" | "scheduled" | "link_opened" | "dispatched_manual" | "sent_verified" | "replied" | "failed";
+  approvalId?: string | null;
+  waLink?: string | null;
+  scheduledFor?: string | null;
+  openedAt?: string | null;
+  manualSentAt?: string | null;
+  deliveryStatus: "not_sent" | "user_opened_chat" | "user_confirmed_sent" | "provider_verified" | "failed";
+  responseStatus?: "none" | "interested" | "later" | "not_interested" | "wrong_number" | "opt_out" | "replied";
+  responseText?: string | null;
+  respondedAt?: string | null;
+  nextAction?: string | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+export type FollowUpRecord = {
+  id: string;
+  entityType: "lead" | "client" | "task" | "project";
+  entityId: string;
+  dueDate: string;
+  dueTime?: string | null;
+  reminderNote: string;
+  reason?: string | null;
+  priority: "low" | "medium" | "high" | "urgent";
+  status: "pending" | "completed" | "cancelled" | "overdue";
+  previousCommunicationId?: string | null;
+  nextAction?: string | null;
+  assignedAgent?: string | null;
+  taskId?: string | null;
+  completedAt?: string | null;
+  createdAt: string;
+}
+export type LeadImportHistory = {
+  id: string;
+  filename: string;
+  fileFormat: string;
+  totalRows: number;
+  importedCount: number;
+  duplicateCount: number;
+  invalidCount: number;
+  status: "completed" | "partial" | "failed";
+  createdAt: string;
+}
 export type Invoice = {
   id: string;
   number: string;
@@ -64,8 +161,76 @@ export type Invoice = {
   utrReference?: string;
   utrVerifiedAt?: string;
 }
-export type ActivityRecord = { id: string; recordId: string; agentId: string; action: string; detail: string; timestamp: string }
-export type DemoState = { agents: Agent[]; clients: Client[]; leads: Lead[]; deals: Deal[]; tasks: Task[]; approvals: Approval[]; operations: Operation[]; projects: Project[]; documents: Document[]; campaigns: Campaign[]; invoices: Invoice[]; activities: ActivityRecord[]; approvalHistory: Approval[] }
+export type ActivityRecord = {
+  id: string;
+  recordId: string;
+  agentId: string;
+  action: string;
+  detail: string;
+  timestamp: string;
+  channel?: string;
+  attachmentId?: string | null;
+  campaignId?: string | null;
+}
+export type DemoState = {
+  agents: Agent[];
+  clients: Client[];
+  leads: Lead[];
+  deals: Deal[];
+  tasks: Task[];
+  approvals: Approval[];
+  operations: Operation[];
+  projects: Project[];
+  documents: Document[];
+  campaigns: Campaign[];
+  invoices: Invoice[];
+  activities: ActivityRecord[];
+  approvalHistory: Approval[];
+  messageTemplates?: MessageTemplate[];
+  outreachAttachments?: OutreachAttachment[];
+  outreachMessages?: OutreachMessage[];
+  followUps?: FollowUpRecord[];
+  leadImports?: LeadImportHistory[];
+}
+
+export const DEFAULT_MESSAGE_TEMPLATES: MessageTemplate[] = [
+  {
+    id: "10000000-0000-4000-8000-000000000001",
+    name: "Clinic Digital Presence & Flyer Intro",
+    category: "clinic_outreach",
+    channel: "whatsapp",
+    body: "Namaste {{contact_name}}, Shlok here from Yugantar Growth in {{city}}. We reviewed {{business_name}} and prepared a short diagnostic flyer showing how our {{service_name}} helps clinics in {{city}} convert more mobile visitors into booked appointments. May I share the 1-page summary here?",
+    variables: ["contact_name", "city", "business_name", "service_name"],
+    isSystem: true,
+  },
+  {
+    id: "10000000-0000-4000-8000-000000000002",
+    name: "D2 Follow-up Nudge",
+    category: "follow_up",
+    channel: "whatsapp",
+    body: "Namaste {{contact_name}}, following up briefly on the {{service_name}} note I shared for {{business_name}} in {{city}}. Would a 10-minute walkthrough this week be useful?",
+    variables: ["contact_name", "service_name", "business_name", "city"],
+    isSystem: true,
+  },
+  {
+    id: "10000000-0000-4000-8000-000000000003",
+    name: "Demo Walkthrough Invitation",
+    category: "demo_invite",
+    channel: "whatsapp",
+    body: "Hello {{contact_name}}, thank you for connecting regarding {{business_name}}. We can walk through the {{service_name}} setup live in 15 minutes and tailor it for {{city}} patients. Which slot works best for you?",
+    variables: ["contact_name", "business_name", "service_name", "city"],
+    isSystem: true,
+  },
+  {
+    id: "10000000-0000-4000-8000-000000000004",
+    name: "Proposal Review Check-in",
+    category: "proposal_nudge",
+    channel: "whatsapp",
+    body: "Namaste {{contact_name}}, checking in on the {{service_name}} proposal prepared for {{business_name}}. Let me know if you have any questions on scope or timeline.",
+    variables: ["contact_name", "service_name", "business_name"],
+    isSystem: true,
+  },
+];
 
 export const initialDemoState: DemoState = {
   agents: [
@@ -161,51 +326,87 @@ export const EMPTY_LIVE_STATE: DemoState = {
   invoices: [],
   activities: [],
   approvalHistory: [],
+  messageTemplates: DEFAULT_MESSAGE_TEMPLATES,
+  outreachAttachments: [],
+  outreachMessages: [],
+  followUps: [],
+  leadImports: [],
 };
 
 export const THALOS_STATE_STORAGE_KEY = "thalos_operating_system_state_v3";
 export const THALOS_MODE_STORAGE_KEY = "thalos_mode_preference"; // 'clean' | 'demo'
 
+function normalizeLoadedState(state: DemoState): DemoState {
+  return {
+    ...EMPTY_LIVE_STATE,
+    ...state,
+    messageTemplates: Array.isArray(state.messageTemplates) && state.messageTemplates.length > 0
+      ? state.messageTemplates
+      : DEFAULT_MESSAGE_TEMPLATES,
+    outreachAttachments: Array.isArray(state.outreachAttachments) ? state.outreachAttachments : [],
+    outreachMessages: Array.isArray(state.outreachMessages) ? state.outreachMessages : [],
+    followUps: Array.isArray(state.followUps) ? state.followUps : [],
+    leadImports: Array.isArray(state.leadImports) ? state.leadImports : [],
+  };
+}
+
 export function loadSavedState(): DemoState {
-  if (typeof window === "undefined") return EMPTY_LIVE_STATE;
+  const g = globalThis as Record<string, any>;
+  if (!g.window || !g.localStorage) return EMPTY_LIVE_STATE;
   try {
-    const saved = localStorage.getItem(THALOS_STATE_STORAGE_KEY);
+    const saved = g.localStorage.getItem(THALOS_STATE_STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (parsed && Array.isArray(parsed.agents) && Array.isArray(parsed.leads)) {
-        return parsed;
+        return normalizeLoadedState(parsed);
       }
     }
-    const mode = localStorage.getItem(THALOS_MODE_STORAGE_KEY);
-    return mode === "demo" ? initialDemoState : EMPTY_LIVE_STATE;
+    const mode = g.localStorage.getItem(THALOS_MODE_STORAGE_KEY);
+    return mode === "demo" ? normalizeLoadedState(initialDemoState) : EMPTY_LIVE_STATE;
   } catch {
     return EMPTY_LIVE_STATE;
   }
 }
 
 export function saveSavedState(state: DemoState): void {
-  if (typeof window === "undefined") return;
+  const g = globalThis as Record<string, any>;
+  if (!g.window || !g.localStorage) return;
   try {
-    localStorage.setItem(THALOS_STATE_STORAGE_KEY, JSON.stringify(state));
+    // Strip large inline base64 previews from localStorage; durable storage lives on backend/Supabase Storage
+    const sanitizedState: DemoState = {
+      ...state,
+      outreachAttachments: (state.outreachAttachments || []).map((att) =>
+        att.previewUrl && att.previewUrl.startsWith("data:")
+          ? { ...att, previewUrl: undefined }
+          : att
+      ),
+    };
+    g.localStorage.setItem(THALOS_STATE_STORAGE_KEY, JSON.stringify(sanitizedState));
   } catch (e) {
     console.warn("Failed to persist THALOS state:", e);
   }
 }
 
 export function resetToCleanState(): DemoState {
-  if (typeof window !== "undefined") {
-    localStorage.setItem(THALOS_MODE_STORAGE_KEY, "clean");
-    localStorage.setItem(THALOS_STATE_STORAGE_KEY, JSON.stringify(EMPTY_LIVE_STATE));
-    window.dispatchEvent(new CustomEvent("thalos_state_reset", { detail: "clean" }));
+  const g = globalThis as Record<string, any>;
+  if (g.window && g.localStorage) {
+    g.localStorage.setItem(THALOS_MODE_STORAGE_KEY, "clean");
+    g.localStorage.setItem(THALOS_STATE_STORAGE_KEY, JSON.stringify(EMPTY_LIVE_STATE));
+    if (typeof g.CustomEvent === "function") {
+      g.window.dispatchEvent(new g.CustomEvent("thalos_state_reset", { detail: "clean" }));
+    }
   }
   return EMPTY_LIVE_STATE;
 }
 
 export function resetToDemoState(): DemoState {
-  if (typeof window !== "undefined") {
-    localStorage.setItem(THALOS_MODE_STORAGE_KEY, "demo");
-    localStorage.setItem(THALOS_STATE_STORAGE_KEY, JSON.stringify(initialDemoState));
-    window.dispatchEvent(new CustomEvent("thalos_state_reset", { detail: "demo" }));
+  const g = globalThis as Record<string, any>;
+  if (g.window && g.localStorage) {
+    g.localStorage.setItem(THALOS_MODE_STORAGE_KEY, "demo");
+    g.localStorage.setItem(THALOS_STATE_STORAGE_KEY, JSON.stringify(initialDemoState));
+    if (typeof g.CustomEvent === "function") {
+      g.window.dispatchEvent(new g.CustomEvent("thalos_state_reset", { detail: "demo" }));
+    }
   }
   return initialDemoState;
 }

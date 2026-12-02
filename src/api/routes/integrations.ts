@@ -1,16 +1,38 @@
-import { Router, Request, Response } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { body, param, validationResult } from 'express-validator';
-import { getSupabase } from '../../lib/supabase.js';
+import * as supabaseModule from '../../lib/supabase.js';
 import { encryptCredential, maskCredential } from '../../lib/vault.js';
 import { audit } from '../../lib/audit.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { testIntegrationConnection } from '../../integrations/connectionTester.js';
-import { config, updateSettingsFile } from '../../lib/config.js';
+import {
+  resolveProviderCredentialInfo,
+  sanitizeProviderError,
+  testIntegrationConnection,
+  type ErrorCategory,
+  type TestResult,
+} from '../../integrations/connectionTester.js';
+import {
+  config,
+  isSupabaseConfigured,
+  saveEncryptedVaultSecret,
+  updateSettingsFile,
+  validateSupabaseProjectUrl,
+} from '../../lib/config.js';
 import { AVAILABLE_MODELS } from '../../intelligence/llmClient.js';
+
+const getSupabase = () => supabaseModule.getSupabase();
+const resetSupabase = () => {
+  try {
+    supabaseModule.resetSupabase?.();
+  } catch {
+    // Partial unit test mocks of supabase.js may not export resetSupabase
+  }
+};
 
 const router = Router();
 
 const DEFAULT_INTEGRATIONS = [
+  { integration_id: 'supabase', display_name: 'Supabase Database & Storage', provider_type: 'database', priority: 0 },
   { integration_id: 'groq', display_name: 'Groq Cloud', provider_type: 'llm', primary_model: 'llama-3.3-70b-versatile', fallback_model: 'llama-3.1-8b-instant', is_primary: true, priority: 1 },
   { integration_id: 'gemini', display_name: 'Google Gemini', provider_type: 'llm', primary_model: 'gemini-2.5-flash', fallback_model: 'gemini-1.5-pro', is_primary: false, priority: 2 },
   { integration_id: 'openai', display_name: 'OpenAI', provider_type: 'llm', primary_model: 'gpt-4o-mini', fallback_model: 'gpt-4o', is_primary: false, priority: 3 },
@@ -20,9 +42,148 @@ const DEFAULT_INTEGRATIONS = [
   { integration_id: 'searxng', display_name: 'SearXNG (Self-Hosted)', provider_type: 'search', priority: 7 },
 ];
 
+export interface ProviderHealthSummary {
+  provider: string;
+  displayName: string;
+  configured: boolean;
+  connected: boolean;
+  status: 'connected' | 'disconnected' | 'not_configured' | 'error';
+  hint?: string;
+  primaryModel?: string;
+  lastCheckedAt?: string | null;
+  lastSuccessAt?: string | null;
+  latencyMs?: number | null;
+  errorSummary?: string | null;
+  errorCategory?: ErrorCategory | null;
+  source?: string;
+}
+
+const inMemoryCheckCache: Record<string, TestResult> = {};
+
+async function syncToolReadinessForIntegration(integrationId: string, ready: boolean): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  try {
+    const supabase = getSupabase();
+    await supabase
+      .from('tools')
+      .update({
+        status: ready ? 'available' : 'needs_configuration',
+        unavailable_reason: ready ? null : `Requires ${integrationId} integration configuration`,
+      })
+      .eq('integration_id', integrationId);
+  } catch {
+    // Non-fatal if DB or tools table unavailable
+  }
+}
+
+async function persistIntegrationTestResult(integrationId: string, result: TestResult): Promise<void> {
+  inMemoryCheckCache[integrationId] = result;
+  if (!isSupabaseConfigured()) return;
+  try {
+    const supabase = getSupabase();
+    const { data: existing } = await supabase
+      .from('integrations')
+      .select('metadata')
+      .eq('integration_id', integrationId)
+      .maybeSingle();
+
+    const prevMeta = (existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}) as Record<string, unknown>;
+    const nextMeta: Record<string, unknown> = {
+      ...prevMeta,
+      last_error_category: result.success ? null : (result.errorCategory ?? 'unknown'),
+      ...(result.success ? { last_success_at: result.checkedAt } : {}),
+    };
+
+    await supabase.from('integrations').update({
+      last_tested_at: result.checkedAt,
+      last_test_result: result.success ? 'success' : 'failure',
+      last_test_latency_ms: result.latencyMs,
+      last_test_error: result.error ? sanitizeProviderError(result.error) : null,
+      status: result.success ? 'operational' : (result.configured ? 'error' : 'not_configured'),
+      metadata: nextMeta,
+    }).eq('integration_id', integrationId);
+
+    await supabase.from('integration_health_tests').insert({
+      integration_id: integrationId,
+      test_type: 'connection',
+      result: result.success ? 'success' : 'failure',
+      latency_ms: result.latencyMs,
+      error_message: result.error ? sanitizeProviderError(result.error) : null,
+      initiated_by: 'founder',
+    });
+  } catch {
+    // Non-fatal if migration 010 isn't applied yet or DB offline
+  }
+}
+
+async function upsertEncryptedProviderSecret(
+  integrationId: string,
+  plaintextKey: string,
+  modelUpdate?: { primaryModel?: string; fallbackModel?: string }
+): Promise<{ hint: string; persistedToDb: boolean }> {
+  const trimmed = plaintextKey.trim();
+  const encrypted = encryptCredential(trimmed);
+  const hint = maskCredential(trimmed);
+  const credRef = `thalos_${integrationId}_v${Date.now()}`;
+
+  // Store encrypted secret in server-side vault file (never plaintext settings.json)
+  saveEncryptedVaultSecret(integrationId, trimmed);
+
+  let persistedToDb = false;
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabase();
+      const { data: existing } = await supabase
+        .from('integrations')
+        .select('id, metadata')
+        .eq('integration_id', integrationId)
+        .maybeSingle();
+
+      const prevMeta = (existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}) as Record<string, unknown>;
+      const nextMeta = { ...prevMeta, _enc: encrypted };
+
+      if (existing) {
+        const { error } = await supabase
+          .from('integrations')
+          .update({
+            credential_ref: credRef,
+            credential_hint: hint,
+            credential_set_at: new Date().toISOString(),
+            status: 'configured',
+            ...(modelUpdate?.primaryModel ? { primary_model: modelUpdate.primaryModel } : {}),
+            ...(modelUpdate?.fallbackModel ? { fallback_model: modelUpdate.fallbackModel } : {}),
+            metadata: nextMeta,
+          })
+          .eq('integration_id', integrationId);
+        persistedToDb = !error;
+      } else {
+        const metaDef = DEFAULT_INTEGRATIONS.find(i => i.integration_id === integrationId);
+        const { error } = await supabase.from('integrations').insert({
+          integration_id: integrationId,
+          display_name: metaDef?.display_name ?? integrationId,
+          provider_type: metaDef?.provider_type ?? 'llm',
+          credential_ref: credRef,
+          credential_hint: hint,
+          credential_set_at: new Date().toISOString(),
+          status: 'configured',
+          primary_model: modelUpdate?.primaryModel ?? metaDef?.primary_model ?? null,
+          fallback_model: modelUpdate?.fallbackModel ?? metaDef?.fallback_model ?? null,
+          priority: metaDef?.priority ?? 10,
+          metadata: nextMeta,
+        });
+        persistedToDb = !error;
+      }
+    } catch {
+      persistedToDb = false;
+    }
+  }
+
+  return { hint, persistedToDb };
+}
+
 // ── Models catalogue & active model info ─────────────────────
 router.get('/models', async (_req: Request, res: Response): Promise<void> => {
-  const integrationsConfig = (config.integrations as Record<string, any>) ?? {};
+  const integrationsConfig = (config.integrations as Record<string, { primaryModel?: string }>) ?? {};
   const activeModels = {
     groq: integrationsConfig.groq?.primaryModel || 'llama-3.3-70b-versatile',
     gemini: integrationsConfig.gemini?.primaryModel || 'gemini-2.5-flash',
@@ -37,61 +198,133 @@ router.get('/models', async (_req: Request, res: Response): Promise<void> => {
 });
 
 // ── Overall integration and database connectivity status ────
-router.get('/status', async (_req: Request, res: Response): Promise<void> => {
-  const isPlaceholder = config.supabase.url.includes('placeholder') || config.supabase.url.includes('your-project');
-  let supabaseConnected = false;
-  let supabaseLatencyMs: number | undefined;
-  let supabaseMessage = isPlaceholder ? 'Not configured (using development placeholder)' : 'Testing...';
+// Runs real server-side checks; optional ?live=true tests all configured providers live.
+router.get('/status', async (req: Request, res: Response): Promise<void> => {
+  const runLiveProviders = req.query.live === 'true' || req.query.recheck === 'true';
 
-  if (!isPlaceholder) {
-    const start = Date.now();
+  // 1. Live Supabase check (never fabricated)
+  const supabaseTest = await testIntegrationConnection({ integration_id: 'supabase' });
+  const prevSupaCache = inMemoryCheckCache.supabase;
+  const supaLastSuccessAt = supabaseTest.success
+    ? supabaseTest.checkedAt
+    : (prevSupaCache?.success ? prevSupaCache.checkedAt : null);
+  if (supabaseTest.success) {
+    inMemoryCheckCache.supabase = supabaseTest;
+  }
+
+  let dbRows: Array<Record<string, unknown>> = [];
+  if (supabaseTest.connected) {
     try {
       const supabase = getSupabase();
-      const timeoutPromise = new Promise<{ error: Error }>((_, reject) =>
-        setTimeout(() => reject(new Error('Database ping timeout (3000ms)')), 3000)
-      );
-      const queryPromise = supabase.from('audit_log').select('id', { head: true, count: 'exact' });
-      const { error } = (await Promise.race([queryPromise, timeoutPromise])) as { error?: { message: string } };
-      supabaseLatencyMs = Date.now() - start;
-      if (error) {
-        supabaseMessage = `Error: ${error.message}`;
-      } else {
-        supabaseConnected = true;
-        supabaseMessage = `Connected (${supabaseLatencyMs}ms)`;
-      }
-    } catch (err) {
-      supabaseLatencyMs = Date.now() - start;
-      supabaseMessage = `Failed: ${err instanceof Error ? err.message : String(err)}`;
+      const { data } = await supabase
+        .from('integrations')
+        .select('integration_id, display_name, status, credential_hint, primary_model, last_tested_at, last_test_result, last_test_latency_ms, last_test_error, metadata');
+      dbRows = (data ?? []) as Array<Record<string, unknown>>;
+    } catch {
+      dbRows = [];
     }
   }
 
-  const integrationsConfig = (config.integrations as Record<string, any>) ?? {};
-  const providersStatus: Record<string, { configured: boolean; hint?: string; primaryModel?: string }> = {};
+  const dbMap = new Map(dbRows.map(r => [String(r.integration_id), r]));
+  const integrationsConfig = (config.integrations as Record<string, { primaryModel?: string }>) ?? {};
+  const providersStatus: Record<string, ProviderHealthSummary> = {};
+
+  const supaDbRow = dbMap.get('supabase');
+  const supaDbMeta = (supaDbRow?.metadata && typeof supaDbRow.metadata === 'object' ? supaDbRow.metadata : {}) as Record<string, unknown>;
+
+  providersStatus.supabase = {
+    provider: 'supabase',
+    displayName: 'Supabase Database & Storage',
+    configured: supabaseTest.configured,
+    connected: supabaseTest.connected,
+    status: supabaseTest.status,
+    hint: supabaseTest.configured ? maskCredential(config.supabase.serviceRoleKey) : undefined,
+    lastCheckedAt: supabaseTest.checkedAt,
+    lastSuccessAt: (supaDbMeta.last_success_at as string | undefined) ?? supaLastSuccessAt,
+    latencyMs: supabaseTest.latencyMs,
+    errorSummary: supabaseTest.error ?? null,
+    errorCategory: supabaseTest.errorCategory ?? null,
+    source: process.env.SUPABASE_SERVICE_ROLE_KEY ? 'env' : (supabaseTest.configured ? 'vault' : 'none'),
+  };
 
   for (const item of ['groq', 'gemini', 'openai', 'cloudflare', 'tavily', 'resend', 'searxng']) {
-    const cfg = integrationsConfig[item];
-    const key = cfg?.apiKey;
-    const isConfigured = Boolean(key && String(key).trim().length > 0);
+    const dbRow = dbMap.get(item);
+    const metaDef = DEFAULT_INTEGRATIONS.find(d => d.integration_id === item);
+    const credInfo = await resolveProviderCredentialInfo(item, dbRow as { integration_id: string; metadata?: Record<string, unknown> } | undefined);
+    const isConfigured = item === 'searxng' ? Boolean(config.searxng.baseUrl) : Boolean(credInfo.key);
+
+    let cached = inMemoryCheckCache[item];
+    if (runLiveProviders && isConfigured) {
+      cached = await testIntegrationConnection({
+        integration_id: item,
+        status: (dbRow?.status as string) ?? 'configured',
+        metadata: (dbRow?.metadata as Record<string, unknown>) ?? {},
+      });
+      await persistIntegrationTestResult(item, cached);
+      if (cached.success) await syncToolReadinessForIntegration(item, true);
+    }
+
+    const dbMeta = (dbRow?.metadata && typeof dbRow.metadata === 'object' ? dbRow.metadata : {}) as Record<string, unknown>;
+    const lastTestedAt = cached?.checkedAt ?? (dbRow?.last_tested_at as string | undefined) ?? null;
+    const lastTestResult = cached ? (cached.success ? 'success' : 'failure') : (dbRow?.last_test_result as string | undefined);
+    const lastSuccessAt = (cached?.success ? cached.checkedAt : null)
+      ?? (dbMeta.last_success_at as string | undefined)
+      ?? (lastTestResult === 'success' ? lastTestedAt : null);
+    const latencyMs = cached?.latencyMs ?? (dbRow?.last_test_latency_ms as number | undefined) ?? null;
+    const errorSummary = cached ? (cached.error ?? null) : ((dbRow?.last_test_error as string | undefined) ?? null);
+    const errorCategory = cached?.errorCategory ?? (dbMeta.last_error_category as ErrorCategory | undefined) ?? null;
+
+    const connected = isConfigured && lastTestResult === 'success';
+    const status: ProviderHealthSummary['status'] = !isConfigured
+      ? 'not_configured'
+      : connected
+      ? 'connected'
+      : lastTestResult === 'failure'
+      ? 'error'
+      : 'disconnected';
+
     providersStatus[item] = {
+      provider: item,
+      displayName: (dbRow?.display_name as string | undefined) ?? metaDef?.display_name ?? item,
       configured: isConfigured,
-      hint: isConfigured ? maskCredential(String(key)) : undefined,
-      primaryModel: cfg?.primaryModel,
+      connected,
+      status,
+      hint: isConfigured ? (credInfo.hint || (dbRow?.credential_hint as string | undefined)) : undefined,
+      primaryModel: (dbRow?.primary_model as string | undefined) ?? integrationsConfig[item]?.primaryModel ?? metaDef?.primary_model,
+      lastCheckedAt: lastTestedAt,
+      lastSuccessAt,
+      latencyMs,
+      errorSummary,
+      errorCategory: isConfigured ? errorCategory : 'missing_config',
+      source: credInfo.source,
     };
   }
 
+  const urlValidation = isSupabaseConfigured() ? validateSupabaseProjectUrl(config.supabase.url) : { valid: false };
+
   res.json({
     supabase: {
-      connected: supabaseConnected,
+      configured: supabaseTest.configured,
+      connected: supabaseTest.connected,
+      status: supabaseTest.status,
       url: config.supabase.url,
-      hasServiceRoleKey: Boolean(config.supabase.serviceRoleKey && !config.supabase.serviceRoleKey.includes('placeholder') && !config.supabase.serviceRoleKey.includes('your-service-role')),
-      message: supabaseMessage,
-      latencyMs: supabaseLatencyMs,
+      expectedProjectRef: config.supabase.expectedProjectRef,
+      projectRefMatches: Boolean(urlValidation.valid),
+      hasServiceRoleKey: supabaseTest.configured,
+      serviceRoleHint: supabaseTest.configured ? maskCredential(config.supabase.serviceRoleKey) : undefined,
+      message: supabaseTest.detail || supabaseTest.error || 'Not configured',
+      errorCategory: supabaseTest.errorCategory ?? null,
+      latencyMs: supabaseTest.latencyMs,
+      lastCheckedAt: supabaseTest.checkedAt,
+      lastSuccessAt: providersStatus.supabase.lastSuccessAt,
     },
     providers: providersStatus,
+    checkedAt: new Date().toISOString(),
   });
 });
 
-// ── Save global / integration settings ───────────────────────
+// ── Save global / integration settings securely ──────────────
+// Never stores plaintext secrets in settings.json or returns secrets in responses.
 router.post('/settings', async (req: Request, res: Response): Promise<void> => {
   const {
     supabaseUrl,
@@ -100,56 +333,107 @@ router.post('/settings', async (req: Request, res: Response): Promise<void> => {
     groqApiKey,
     geminiApiKey,
     openaiApiKey,
+    tavilyApiKey,
+    resendApiKey,
     groqPrimaryModel,
     geminiPrimaryModel,
     openaiPrimaryModel,
   } = req.body ?? {};
 
-  const updates: Record<string, any> = {};
+  const nonSecretUpdates: Record<string, unknown> = {};
+  const updatedItems: string[] = [];
 
-  if (supabaseUrl || supabaseServiceRoleKey || supabaseAnonKey) {
-    updates.supabase = {};
-    if (supabaseUrl) updates.supabase.url = String(supabaseUrl).trim();
-    if (supabaseServiceRoleKey) updates.supabase.serviceRoleKey = String(supabaseServiceRoleKey).trim();
-    if (supabaseAnonKey !== undefined) updates.supabase.anonKey = String(supabaseAnonKey).trim();
-  }
-
-  const integrationUpdates: Record<string, any> = {};
-  if (groqApiKey !== undefined || groqPrimaryModel !== undefined) {
-    integrationUpdates.groq = {
-      ...((config.integrations as Record<string, any>)?.groq ?? {}),
-      ...(groqApiKey ? { apiKey: String(groqApiKey).trim() } : {}),
-      ...(groqPrimaryModel ? { primaryModel: String(groqPrimaryModel).trim() } : {}),
+  // 1. Validate & store Supabase URL + encrypted Service Role Key
+  if (supabaseUrl !== undefined && String(supabaseUrl).trim() !== '') {
+    const urlCheck = validateSupabaseProjectUrl(String(supabaseUrl));
+    if (!urlCheck.valid) {
+      res.status(400).json({ error: urlCheck.reason || 'Invalid Supabase URL' });
+      return;
+    }
+    nonSecretUpdates.supabase = {
+      url: urlCheck.normalizedUrl,
+      ...(supabaseAnonKey !== undefined ? { anonKey: String(supabaseAnonKey).trim() } : {}),
     };
-  }
-  if (geminiApiKey !== undefined || geminiPrimaryModel !== undefined) {
-    integrationUpdates.gemini = {
-      ...((config.integrations as Record<string, any>)?.gemini ?? {}),
-      ...(geminiApiKey ? { apiKey: String(geminiApiKey).trim() } : {}),
-      ...(geminiPrimaryModel ? { primaryModel: String(geminiPrimaryModel).trim() } : {}),
-    };
-  }
-  if (openaiApiKey !== undefined || openaiPrimaryModel !== undefined) {
-    integrationUpdates.openai = {
-      ...((config.integrations as Record<string, any>)?.openai ?? {}),
-      ...(openaiApiKey ? { apiKey: String(openaiApiKey).trim() } : {}),
-      ...(openaiPrimaryModel ? { primaryModel: String(openaiPrimaryModel).trim() } : {}),
-    };
+    config.supabase.url = urlCheck.normalizedUrl!;
+    updatedItems.push('supabase_url');
+  } else if (supabaseAnonKey !== undefined) {
+    nonSecretUpdates.supabase = { anonKey: String(supabaseAnonKey).trim() };
   }
 
-  if (Object.keys(integrationUpdates).length > 0) {
-    updates.integrations = integrationUpdates;
+  if (supabaseServiceRoleKey !== undefined && String(supabaseServiceRoleKey).trim() !== '') {
+    const rawKey = String(supabaseServiceRoleKey).trim();
+    if (rawKey.length < 20) {
+      res.status(400).json({ error: 'Supabase service_role credential appears too short' });
+      return;
+    }
+    saveEncryptedVaultSecret('supabase_service_role', rawKey);
+    updatedItems.push('supabase_service_role');
   }
 
-  updateSettingsFile(updates);
+  // Update settings.json with non-secret URL/model preferences first and reset Supabase singleton
+  const integrationModelUpdates: Record<string, Record<string, unknown>> = {};
+  if (groqPrimaryModel) {
+    integrationModelUpdates.groq = { ...((config.integrations as Record<string, Record<string, unknown>>)?.groq ?? {}), primaryModel: String(groqPrimaryModel).trim() };
+  }
+  if (geminiPrimaryModel) {
+    integrationModelUpdates.gemini = { ...((config.integrations as Record<string, Record<string, unknown>>)?.gemini ?? {}), primaryModel: String(geminiPrimaryModel).trim() };
+  }
+  if (openaiPrimaryModel) {
+    integrationModelUpdates.openai = { ...((config.integrations as Record<string, Record<string, unknown>>)?.openai ?? {}), primaryModel: String(openaiPrimaryModel).trim() };
+  }
+  if (Object.keys(integrationModelUpdates).length > 0) {
+    nonSecretUpdates.integrations = integrationModelUpdates;
+  }
+
+  if (Object.keys(nonSecretUpdates).length > 0) {
+    updateSettingsFile(nonSecretUpdates);
+  }
+  resetSupabase();
+
+  // 2. Encrypt and store provider API keys in Supabase integrations + server vault
+  const keyPairs: Array<{ id: string; key?: unknown; model?: string }> = [
+    { id: 'groq', key: groqApiKey, model: groqPrimaryModel ? String(groqPrimaryModel).trim() : undefined },
+    { id: 'gemini', key: geminiApiKey, model: geminiPrimaryModel ? String(geminiPrimaryModel).trim() : undefined },
+    { id: 'openai', key: openaiApiKey, model: openaiPrimaryModel ? String(openaiPrimaryModel).trim() : undefined },
+    { id: 'tavily', key: tavilyApiKey },
+    { id: 'resend', key: resendApiKey },
+  ];
+
+  for (const entry of keyPairs) {
+    if (entry.key !== undefined && String(entry.key).trim() !== '') {
+      await upsertEncryptedProviderSecret(entry.id, String(entry.key), { primaryModel: entry.model });
+      await syncToolReadinessForIntegration(entry.id, true);
+      updatedItems.push(entry.id);
+    }
+  }
+
+  // Update supabase row hint if DB reachable
+  if ((supabaseUrl || supabaseServiceRoleKey) && isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabase();
+      await supabase.from('integrations').update({
+        base_url: config.supabase.url,
+        credential_hint: maskCredential(config.supabase.serviceRoleKey),
+        credential_set_at: new Date().toISOString(),
+        status: 'configured',
+      }).eq('integration_id', 'supabase');
+    } catch {
+      // Non-fatal if migrations not yet applied
+    }
+  }
 
   await audit({
     event_type: 'settings.updated',
     actor: req.auth?.sub ?? 'founder',
-    description: 'Updated system settings and integrations configuration',
+    description: `Updated integration settings securely (${updatedItems.join(', ') || 'preferences'})`,
   });
 
-  res.json({ message: 'Settings saved successfully', ok: true });
+  res.json({
+    message: 'Credentials encrypted and saved securely on server',
+    ok: true,
+    success: true,
+    updated: updatedItems,
+  });
 });
 
 // ── List all integrations (never returns credential values) ──
@@ -159,35 +443,41 @@ router.get('/', async (_req: Request, res: Response): Promise<void> => {
     const { data, error } = await supabase
       .from('integrations')
       .select([
-        'id','integration_id','display_name','provider_type','status',
-        'credential_hint','credential_set_at','primary_model','fallback_model',
-        'is_primary','is_fallback','priority','last_tested_at','last_test_result',
-        'last_test_latency_ms','capabilities','metadata','created_at','updated_at',
+        'id', 'integration_id', 'display_name', 'provider_type', 'status',
+        'credential_hint', 'credential_set_at', 'primary_model', 'fallback_model',
+        'is_primary', 'is_fallback', 'priority', 'last_tested_at', 'last_test_result',
+        'last_test_latency_ms', 'last_test_error', 'capabilities', 'metadata', 'created_at', 'updated_at',
       ].join(','))
       .order('priority', { ascending: true });
 
     if (!error && data && data.length > 0) {
-      res.json({ integrations: data });
+      // Strip _enc ciphertext from metadata before returning to API consumers
+      const sanitized = (data as unknown as Array<Record<string, unknown>>).map((row) => {
+        const meta = (row.metadata && typeof row.metadata === 'object' ? { ...(row.metadata as Record<string, unknown>) } : {});
+        delete meta._enc;
+        return { ...row, metadata: meta };
+      });
+      res.json({ integrations: sanitized });
       return;
     }
   } catch {
     // Supabase unavailable; proceed to fallback below
   }
 
-  // Graceful fallback from settings.json / memory
-  const integrationsConfig = (config.integrations as Record<string, any>) ?? {};
-  const integrations = DEFAULT_INTEGRATIONS.map((item) => {
-    const cfg = integrationsConfig[item.integration_id];
-    const key = cfg?.apiKey;
-    const isConfigured = Boolean(key && String(key).trim().length > 0);
-    return {
-      ...item,
-      id: `local-${item.integration_id}`,
-      status: isConfigured ? 'configured' : 'not_configured',
-      credential_hint: isConfigured ? maskCredential(String(key)) : null,
-      primary_model: cfg?.primaryModel || item.primary_model,
-    };
-  });
+  const integrationsConfig = (config.integrations as Record<string, { primaryModel?: string }>) ?? {};
+  const integrations = await Promise.all(
+    DEFAULT_INTEGRATIONS.map(async (item) => {
+      const cred = await resolveProviderCredentialInfo(item.integration_id);
+      const isConfigured = item.integration_id === 'searxng' ? Boolean(config.searxng.baseUrl) : Boolean(cred.key);
+      return {
+        ...item,
+        id: `local-${item.integration_id}`,
+        status: isConfigured ? 'configured' : 'not_configured',
+        credential_hint: isConfigured ? cred.hint ?? null : null,
+        primary_model: integrationsConfig[item.integration_id]?.primaryModel || item.primary_model,
+      };
+    })
+  );
 
   res.json({ integrations });
 });
@@ -201,22 +491,25 @@ router.get(
     const { data, error } = await supabase
       .from('integrations')
       .select([
-        'id','integration_id','display_name','provider_type','status',
-        'credential_hint','credential_set_at','primary_model','fallback_model',
-        'is_primary','is_fallback','priority','last_tested_at','last_test_result',
-        'last_test_latency_ms','last_test_error','capabilities','metadata',
-        'quota_used','quota_limit','quota_reset_at','created_at','updated_at',
+        'id', 'integration_id', 'display_name', 'provider_type', 'status',
+        'credential_hint', 'credential_set_at', 'primary_model', 'fallback_model',
+        'is_primary', 'is_fallback', 'priority', 'last_tested_at', 'last_test_result',
+        'last_test_latency_ms', 'last_test_error', 'capabilities', 'metadata',
+        'quota_used', 'quota_limit', 'quota_reset_at', 'created_at', 'updated_at',
       ].join(','))
       .eq('integration_id', req.params.id)
       .single();
 
     if (error || !data) throw new AppError(404, 'Integration not found');
-    res.json({ integration: data });
+    const row = data as unknown as Record<string, unknown>;
+    const meta = (row.metadata && typeof row.metadata === 'object' ? { ...(row.metadata as Record<string, unknown>) } : {});
+    delete meta._enc;
+    res.json({ integration: { ...row, metadata: meta } });
   }
 );
 
 // ── Set / rotate credential ───────────────────────────────────
-// NEVER logs the key value. Stores only encrypted envelope + masked hint.
+// NEVER logs the key value or stores plaintext in settings.json.
 router.post(
   '/:integrationId/credential',
   param('integrationId').isString().trim().isLength({ min: 2, max: 50 }),
@@ -231,41 +524,29 @@ router.post(
     const integrationId = String(req.params.integrationId);
     const { key } = req.body as { key: string };
 
-    const supabase = getSupabase();
-
-    // Always update settings.json
-    updateSettingsFile({
-      integrations: {
-        [integrationId]: {
-          ...((config.integrations as Record<string, any>)?.[integrationId] ?? {}),
-          apiKey: key,
-        },
-      },
-    });
-
-    const encrypted = encryptCredential(key);
-    const hint = maskCredential(key);
-    const credRef = `thalos_${integrationId}_v${Date.now()}`;
-
-    try {
-      const { data: existing } = await supabase
-        .from('integrations')
-        .select('id, integration_id, display_name')
-        .eq('integration_id', integrationId)
-        .single();
-
-      if (existing) {
-        await supabase.from('integrations').update({
-          credential_ref: credRef,
-          credential_hint: hint,
-          credential_set_at: new Date().toISOString(),
-          status: 'configured',
-          metadata: { _enc: encrypted },
-        }).eq('integration_id', integrationId);
+    if (integrationId === 'supabase') {
+      if (req.body.url) {
+        const urlCheck = validateSupabaseProjectUrl(String(req.body.url));
+        if (!urlCheck.valid) {
+          res.status(400).json({ error: urlCheck.reason || 'Invalid Supabase URL' });
+          return;
+        }
+        updateSettingsFile({ supabase: { url: urlCheck.normalizedUrl } });
+        config.supabase.url = urlCheck.normalizedUrl!;
       }
-    } catch {
-      // Supabase write skipped if offline; credential saved in settings.json
+      const { hint } = saveEncryptedVaultSecret('supabase_service_role', key);
+      resetSupabase();
+      res.json({
+        message: 'Supabase credential encrypted and stored securely',
+        integration_id: integrationId,
+        hint,
+        status: 'configured',
+      });
+      return;
     }
+
+    const { hint } = await upsertEncryptedProviderSecret(integrationId, key);
+    await syncToolReadinessForIntegration(integrationId, true);
 
     await audit({
       event_type: 'integration.credential_set',
@@ -276,7 +557,7 @@ router.post(
     });
 
     res.json({
-      message: 'Credential stored securely',
+      message: 'Credential encrypted and stored securely',
       integration_id: integrationId,
       hint,
       status: 'configured',
@@ -296,7 +577,7 @@ router.patch(
     updateSettingsFile({
       integrations: {
         [integrationId]: {
-          ...((config.integrations as Record<string, any>)?.[integrationId] ?? {}),
+          ...((config.integrations as Record<string, Record<string, unknown>>)?.[integrationId] ?? {}),
           primaryModel,
           ...(fallbackModel ? { fallbackModel } : {}),
         },
@@ -330,49 +611,31 @@ router.post(
   param('integrationId').isString().trim(),
   async (req: Request, res: Response): Promise<void> => {
     const integrationId = String(req.params.integrationId);
-    const supabase = getSupabase();
-    let integrationRow: any = null;
+    let integrationRow: Record<string, unknown> | null = null;
 
-    try {
-      const { data } = await supabase
-        .from('integrations')
-        .select('*')
-        .eq('integration_id', integrationId)
-        .single();
-      integrationRow = data;
-    } catch {
-      // Database offline; build fallback row
+    if (isSupabaseConfigured()) {
+      try {
+        const supabase = getSupabase();
+        const { data } = await supabase
+          .from('integrations')
+          .select('*')
+          .eq('integration_id', integrationId)
+          .maybeSingle();
+        integrationRow = data as Record<string, unknown> | null;
+      } catch {
+        integrationRow = null;
+      }
     }
 
-    if (!integrationRow) {
-      integrationRow = {
-        integration_id: integrationId,
-        status: (config.integrations as Record<string, any>)?.[integrationId]?.apiKey ? 'configured' : 'not_configured',
-        metadata: {},
-      };
-    }
+    const result = await testIntegrationConnection({
+      integration_id: integrationId,
+      status: (integrationRow?.status as string | undefined) ?? 'not_configured',
+      metadata: (integrationRow?.metadata as Record<string, unknown> | undefined) ?? {},
+    });
 
-    const result = await testIntegrationConnection(integrationRow);
-
-    try {
-      await supabase.from('integrations').update({
-        last_tested_at: new Date().toISOString(),
-        last_test_result: result.success ? 'success' : 'failure',
-        last_test_latency_ms: result.latencyMs,
-        last_test_error: result.error ?? null,
-        status: result.success ? 'operational' : 'error',
-      }).eq('integration_id', integrationId);
-
-      await supabase.from('integration_health_tests').insert({
-        integration_id: integrationId,
-        test_type: 'connection',
-        result: result.success ? 'success' : 'failure',
-        latency_ms: result.latencyMs,
-        error_message: result.error ?? null,
-        initiated_by: req.auth?.sub ?? 'founder',
-      });
-    } catch {
-      // Ignored if offline
+    await persistIntegrationTestResult(integrationId, result);
+    if (result.success) {
+      await syncToolReadinessForIntegration(integrationId, true);
     }
 
     await audit({
@@ -380,10 +643,23 @@ router.post(
       entity_type: 'integration',
       entity_id: integrationId,
       actor: req.auth?.sub ?? 'system',
-      description: `Connection test: ${result.success ? 'PASSED' : 'FAILED'} (${result.latencyMs}ms)`,
+      description: `Connection test for ${integrationId}: ${result.success ? 'PASSED' : 'FAILED'} (${result.latencyMs}ms)`,
     });
 
-    res.json({ result });
+    // Return unified contract compatible with both `data.success` and `data.result.success`
+    res.json({
+      success: result.success,
+      connected: result.connected,
+      configured: result.configured,
+      status: result.status,
+      latencyMs: result.latencyMs,
+      detail: result.detail,
+      error: result.error,
+      errorCategory: result.errorCategory,
+      checkedAt: result.checkedAt,
+      message: result.detail || result.error || (result.success ? 'Connected' : 'Connection check failed'),
+      result,
+    });
   }
 );
 

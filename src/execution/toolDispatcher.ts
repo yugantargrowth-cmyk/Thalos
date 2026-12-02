@@ -15,6 +15,8 @@ import { getSupabase } from '../lib/supabase.js';
 import { audit } from '../lib/audit.js';
 import { logger } from '../lib/logger.js';
 import crypto from 'crypto';
+import { resolveProviderCredentialInfo } from '../integrations/connectionTester.js';
+import { ALLOWED_SCHEDULED_JOBS, defaultWorker } from '../worker/worker.js';
 
 // Tool handlers
 import * as webSearch from './tools/webSearch.js';
@@ -110,6 +112,65 @@ export const HANDLERS: Record<string, ToolHandler> = {
   n8n_trigger: async () => {
     throw new Error('n8n_trigger is reserved for future deployment and is currently unconfigured / disabled');
   },
+
+  // Automation — strictly allowlisted backend worker inspection and control
+  manage_worker: async (inputs) => {
+    const action = String(inputs.action || '').trim();
+    const jobType = inputs.job_type ? String(inputs.job_type).trim() : '';
+
+    const ALLOWED_ACTIONS = ['status', 'start', 'stop', 'restart', 'trigger_job', 'pause_job', 'resume_job'];
+    if (!ALLOWED_ACTIONS.includes(action)) {
+      throw new Error(`Disallowed worker action '${action}'. Allowed: ${ALLOWED_ACTIONS.join(', ')}`);
+    }
+
+    if (['trigger_job', 'pause_job', 'resume_job'].includes(action)) {
+      if (!ALLOWED_SCHEDULED_JOBS.includes(jobType as (typeof ALLOWED_SCHEDULED_JOBS)[number])) {
+        throw new Error(`Disallowed or missing job_type '${jobType}'. Allowed: ${ALLOWED_SCHEDULED_JOBS.join(', ')}`);
+      }
+    }
+
+    if (action === 'start') {
+      if (!defaultWorker.getStatus().running) {
+        await defaultWorker.start({ healthPort: 0 });
+      }
+    } else if (action === 'stop') {
+      if (defaultWorker.getStatus().running) {
+        await defaultWorker.stop();
+      }
+    } else if (action === 'restart') {
+      await defaultWorker.restart({ healthPort: 0 });
+    } else if (action === 'trigger_job') {
+      const result = await defaultWorker.triggerScheduledJob(jobType, 'thalos_ai');
+      return {
+        output: {
+          action,
+          worker: defaultWorker.getStatus(),
+          result,
+          schedules: defaultWorker.getSchedules(),
+        },
+        evidence: `Triggered approved worker job '${jobType}' (executed=${result.executed})`,
+      };
+    } else if (action === 'pause_job') {
+      const updated = await defaultWorker.setScheduledJobEnabled(jobType, false, 'thalos_ai');
+      return {
+        output: { action, schedule: updated, schedules: defaultWorker.getSchedules() },
+        evidence: `Paused scheduled job '${jobType}'`,
+      };
+    } else if (action === 'resume_job') {
+      const updated = await defaultWorker.setScheduledJobEnabled(jobType, true, 'thalos_ai');
+      return {
+        output: { action, schedule: updated, schedules: defaultWorker.getSchedules() },
+        evidence: `Resumed scheduled job '${jobType}'`,
+      };
+    }
+
+    const status = defaultWorker.getStatus();
+    const schedules = defaultWorker.getSchedules();
+    return {
+      output: { action, running: status.running, worker: status, schedules },
+      evidence: `Worker status checked (running=${status.running}, schedules=${schedules.length})`,
+    };
+  },
 };
 
 export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
@@ -125,20 +186,44 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
     ...partial,
   });
 
-  // Load tool definition
-  const { data: tool } = await supabase
+  // Load tool definition (with built-in fallback for safe worker control tool)
+  const { data: dbTool } = await supabase
     .from('tools')
     .select('*')
     .eq('tool_id', req.tool_id)
     .single();
 
+  const tool = dbTool ?? (req.tool_id === 'manage_worker'
+    ? {
+        tool_id: 'manage_worker',
+        display_name: 'Manage Background Automation Worker',
+        status: 'available',
+        permission_level: 1,
+        requires_approval: false,
+        idempotent: false,
+        integration_id: null,
+        unavailable_reason: null,
+      }
+    : null);
+
   if (!tool) {
     return makeResult({ success: false, error: `Tool not found: ${req.tool_id}` });
   }
 
+  // Evaluate availability dynamically when a tool relies on an integration
+  let effectiveStatus = tool.status;
+  if (effectiveStatus === 'needs_configuration' && tool.integration_id) {
+    try {
+      const cred = await resolveProviderCredentialInfo(tool.integration_id);
+      if (cred.key) effectiveStatus = 'available';
+    } catch {
+      // Keep needs_configuration
+    }
+  }
+
   // Check availability (S04-AC-03)
-  if (tool.status !== 'available' && tool.status !== 'operational') {
-    const reason = tool.unavailable_reason ?? `Tool status: ${tool.status}`;
+  if (effectiveStatus !== 'available' && effectiveStatus !== 'operational') {
+    const reason = tool.unavailable_reason ?? `Tool status: ${effectiveStatus}`;
     return makeResult({ success: false, error: reason });
   }
 
@@ -152,10 +237,13 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
 
     const readyStatuses = ['configured', 'connected', 'tested', 'operational'];
     if (integ && !readyStatuses.includes(integ.status)) {
-      return makeResult({
-        success: false,
-        error: `Tool ${req.tool_id} requires integration '${tool.integration_id}' which is not ready (status: ${integ.status})`,
-      });
+      const cred = await resolveProviderCredentialInfo(tool.integration_id, integ as any).catch(() => ({ key: null }));
+      if (!cred.key) {
+        return makeResult({
+          success: false,
+          error: `Tool ${req.tool_id} requires integration '${tool.integration_id}' which is not ready (status: ${integ.status})`,
+        });
+      }
     }
   }
 
@@ -191,7 +279,12 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
     });
   }
 
-  if (!Array.isArray(agent.allowed_tools) || !agent.allowed_tools.includes(req.tool_id)) {
+  const isBuiltinWorkerAllowed =
+    req.tool_id === 'manage_worker' &&
+    ['thalos', 'operator', 'analyst'].includes(req.agent_id) &&
+    !(Array.isArray(agent.prohibited_actions) && agent.prohibited_actions.includes('manage_worker'));
+
+  if (!isBuiltinWorkerAllowed && (!Array.isArray(agent.allowed_tools) || !agent.allowed_tools.includes(req.tool_id))) {
     return makeResult({
       success: false,
       error: `Agent ${req.agent_id} is not permitted to use tool: ${req.tool_id}`,

@@ -18,6 +18,20 @@ import {
 import {
   OBJECTION_BANK, buildHinglishWhatsAppPitch, getPersonalizedObjectionScript, type ObjectionCategory
 } from "@/lib/objectionBank"
+import {
+  uploadBackendDocument, searchBackendKnowledge, fetchBackendDocuments,
+  fetchBackendQueue, apiFetch, fetchBackendTools, fetchModelsCatalogue,
+  testBackendIntegration, saveBackendSettings, fetchIntegrationsStatus, buildApiUrl,
+  getDailyBrief, fetchBackendAgents, delegateToBackendAgent, fetchBackendWorkers, controlBackendWorker
+} from "@/lib/api"
+import {
+  LeadCrmWorkspace,
+  LeadDetailsWorkspace,
+  SalesPipelineWorkspace,
+  OutreachStudioWorkspace,
+  CommunicationCentreWorkspace,
+  RevenueOverviewWorkspace,
+} from "@/components/revenue-operations-workspaces"
 
 type Props = {
   environment: Environment
@@ -34,6 +48,9 @@ type Props = {
   onImportLeads?: (leads: any[]) => void
   onCreateLead?: (lead: any) => void
   onUpdateLead?: (id: string, updates: any) => void
+  onDeleteLead?: (id: string) => void
+  onBulkUpdateLeads?: (ids: string[], updates: { stage?: string; priority?: string; addTags?: string[] }) => void
+  onDispatchStateAction?: (action: any) => void
   onUpdateInvoice?: (id: string, updates: any) => void
   onResetClean?: () => void
   onResetDemo?: () => void
@@ -55,6 +72,55 @@ const Heading = ({ eyebrow, title, detail, action }: { eyebrow: string; title: s
 )
 const AgentName = ({ data, id }: { data: DemoState; id: string }) => data.agents.find((a) => a.id === id)?.name ?? "Unassigned"
 
+function OverviewDailyBriefCard() {
+  const [brief, setBrief] = useState<any>(null)
+  const [loading, setLoading] = useState(false)
+  const [errorMsg, setErrorMsg] = useState("")
+
+  const loadBrief = async (refresh = false) => {
+    setLoading(true)
+    setErrorMsg("")
+    try {
+      const res = await getDailyBrief(refresh)
+      setBrief(res?.brief ?? null)
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Unable to fetch daily executive brief")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadBrief(false)
+  }, [])
+
+  const content = typeof brief === "string" ? brief : brief?.content
+  const modelUsed = typeof brief === "object" && brief ? brief.model_used : undefined
+
+  return (
+    <Card>
+      <div className="card-title">
+        <div>
+          <span className="eyebrow">MORNING INTELLIGENCE BRIEF</span>
+          <h3>Executive Summary {modelUsed && modelUsed !== "none" ? `· ${modelUsed}` : ""}</h3>
+        </div>
+        <button type="button" className="secondary-action" onClick={() => loadBrief(true)} disabled={loading}>
+          <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> {loading ? "Generating..." : "Refresh Brief"}
+        </button>
+      </div>
+      {errorMsg && <p style={{ fontSize: "12px", color: "#fb7185", margin: "6px 0 0" }}>{errorMsg}</p>}
+      {!errorMsg && content && (
+        <p style={{ fontSize: "13px", lineHeight: 1.55, color: "#cbd5e1", whiteSpace: "pre-wrap", margin: "6px 0 0" }}>{content}</p>
+      )}
+      {!errorMsg && !content && !loading && (
+        <p style={{ fontSize: "12px", color: "#8daab9", margin: "6px 0 0" }}>
+          Connect an AI provider (Groq/Gemini) on Integrations to generate your daily executive brief.
+        </p>
+      )}
+    </Card>
+  )
+}
+
 export function WorkspaceContent(props: Props) {
   const { environment, workspace, data } = props
   const [query, setQuery] = useState("")
@@ -63,6 +129,7 @@ export function WorkspaceContent(props: Props) {
   const selected = props.selectedRecord
   const setSelected = props.onSelectRecord
   const [draft, setDraft] = useState("")
+  const [selectedOutreachLeadIds, setSelectedOutreachLeadIds] = useState<string[]>([])
 
   const projectName = (id: string) => data.projects.find((p) => p.id === id)?.name ?? "General"
   const clientName = (id: string) => data.clients.find((c) => c.id === id)?.name ?? "Prospect"
@@ -75,13 +142,21 @@ export function WorkspaceContent(props: Props) {
     const tierALeads = data.leads.filter((l) => l.tier === "A" && (l.stage === "New" || l.stage === "Discovery"))
     const openTasks = data.tasks.filter((t) => t.status !== "Done")
     const pendingInvoices = data.invoices.filter((i) => !i.advanceReceived)
+    const todayIso = new Date().toISOString().split("T")[0]
+    const overdueFollowUps = (data.followUps || []).filter(
+      (f) => f.status !== "completed" && f.status !== "cancelled" && f.dueDate && f.dueDate < todayIso
+    )
 
     // Single Next Action Calculation
     let nextActionTitle = "Review daily pipeline & lead discovery"
     let nextActionContext = "All urgent queues are clear. Discover new leads or run batch outreach."
     let nextActionTarget: [Environment, string] = ["Revenue", "Lead CRM"]
 
-    if (pendingApprovals.length > 0) {
+    if (overdueFollowUps.length > 0) {
+      nextActionTitle = `${overdueFollowUps.length} overdue follow-up(s) need attention`
+      nextActionContext = `Next overdue: ${overdueFollowUps[0].reminderNote} (due ${overdueFollowUps[0].dueDate}).`
+      nextActionTarget = ["Revenue", "Communication centre"]
+    } else if (pendingApprovals.length > 0) {
       nextActionTitle = `Approve ${pendingApprovals[0].title}`
       nextActionContext = `High impact approval waiting for ${pendingApprovals[0].action}.`
       nextActionTarget = ["My Day", "Approvals"]
@@ -284,6 +359,8 @@ export function WorkspaceContent(props: Props) {
             {pendingApprovals.length === 0 && <Empty text="No decisions waiting. Safety gate is clear." />}
           </Card>
         </div>
+
+        <OverviewDailyBriefCard />
       </div>
     )
   }
@@ -421,6 +498,8 @@ export function WorkspaceContent(props: Props) {
         setQuery={setQuery}
         selected={selected}
         setSelected={setSelected}
+        selectedOutreachLeadIds={selectedOutreachLeadIds}
+        setSelectedOutreachLeadIds={setSelectedOutreachLeadIds}
       />
     )
   }
@@ -619,6 +698,61 @@ function ApprovalCard({ approval, data, onApproval }: { approval: Approval; data
 
 function OperationsPage({ data, onOperation }: { data: DemoState; onOperation: Props["onOperation"] }) {
   const [tab, setTab] = useState("Live")
+  const [queueMetrics, setQueueMetrics] = useState<any>(null)
+  const [workerTelemetry, setWorkerTelemetry] = useState<{ worker?: any; schedules?: any[] }>({})
+  const [workerBusy, setWorkerBusy] = useState(false)
+  const [workerNotice, setWorkerNotice] = useState("")
+  const [isRetrying, setIsRetrying] = useState(false)
+  const [retryNotice, setRetryNotice] = useState("")
+
+  const loadQueue = () => {
+    fetchBackendQueue()
+      .then((res) => setQueueMetrics(res.queue))
+      .catch((e) => console.warn("Queue telemetry notice:", e))
+    fetchBackendWorkers()
+      .then((res) => setWorkerTelemetry({ worker: res.worker, schedules: res.schedules }))
+      .catch(() => {})
+  }
+
+  useEffect(() => {
+    loadQueue()
+    const timer = setInterval(loadQueue, 5000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const handleWorkerControl = async (
+    action: "start" | "stop" | "restart" | "trigger_job" | "pause_job" | "resume_job",
+    jobType?: string
+  ) => {
+    setWorkerBusy(true)
+    setWorkerNotice("")
+    try {
+      const res = await controlBackendWorker(action, jobType)
+      setWorkerTelemetry({ worker: res.worker, schedules: res.schedules })
+      setWorkerNotice(
+        jobType ? `Executed '${action}' on ${jobType}.` : `Worker command '${action}' completed (running=${Boolean(res.worker?.running)}).`
+      )
+    } catch (err: any) {
+      setWorkerNotice(err?.message || "Worker control action failed")
+    } finally {
+      setWorkerBusy(false)
+    }
+  }
+
+  const handleRetryDeadLetter = async () => {
+    setIsRetrying(true)
+    setRetryNotice("")
+    try {
+      const res = await apiFetch("/api/system/queue/retry-dead-letter", { method: "POST" })
+      setRetryNotice(`Successfully requeued ${res.retried_count ?? 0} dead-letter jobs.`)
+      loadQueue()
+    } catch (err: any) {
+      setRetryNotice(err.message || "Failed to retry jobs")
+    } finally {
+      setIsRetrying(false)
+    }
+  }
+
   const active = data.operations.filter((o) => ["Running", "Queued", "Blocked", "Failed"].includes(o.status))
   const rows = tab === "Live" ? active : data.operations.filter((o) => ["Completed", "Cancelled"].includes(o.status))
 
@@ -629,6 +763,99 @@ function OperationsPage({ data, onOperation }: { data: DemoState; onOperation: P
         title="Every run, accounted for."
         detail="Track live stages, owner agents, timestamps, blockers, and failures."
       />
+
+      {/* Real Queue Telemetry Header */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "8px", marginBottom: "12px" }}>
+        <div style={{ background: "rgba(255,255,255,0.03)", padding: "12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ fontSize: "11px", color: "#8daab9" }}>QUEUED JOBS</div>
+          <div style={{ fontSize: "20px", fontWeight: 700, color: "#fff", marginTop: "4px" }}>{queueMetrics?.breakdown?.queued ?? queueMetrics?.queued ?? 0}</div>
+        </div>
+        <div style={{ background: "rgba(255,255,255,0.03)", padding: "12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ fontSize: "11px", color: "#8daab9" }}>RUNNING / CLAIMED</div>
+          <div style={{ fontSize: "20px", fontWeight: 700, color: "#54d9c7", marginTop: "4px" }}>
+            {(queueMetrics?.breakdown?.running ?? queueMetrics?.running ?? 0) + (queueMetrics?.breakdown?.claimed ?? queueMetrics?.claimed ?? 0)}
+          </div>
+        </div>
+        <div style={{ background: "rgba(255,255,255,0.03)", padding: "12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ fontSize: "11px", color: "#8daab9" }}>COMPLETED</div>
+          <div style={{ fontSize: "20px", fontWeight: 700, color: "#54d9e8", marginTop: "4px" }}>{queueMetrics?.breakdown?.completed ?? queueMetrics?.completed ?? 0}</div>
+        </div>
+        <div style={{ background: "rgba(255,255,255,0.03)", padding: "12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ fontSize: "11px", color: "#8daab9" }}>DEAD LETTER</div>
+          <div style={{ fontSize: "20px", fontWeight: 700, color: (queueMetrics?.breakdown?.dead_letter ?? queueMetrics?.dead_letter ?? 0) > 0 ? "#f87171" : "#8daab9", marginTop: "4px" }}>{queueMetrics?.breakdown?.dead_letter ?? queueMetrics?.dead_letter ?? 0}</div>
+        </div>
+      </div>
+
+      {(queueMetrics?.breakdown?.dead_letter ?? queueMetrics?.dead_letter ?? 0) > 0 && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "rgba(248,113,113,0.1)", border: "1px solid rgba(248,113,113,0.3)", padding: "10px 14px", borderRadius: "8px", marginBottom: "12px" }}>
+          <span style={{ fontSize: "12px", color: "#fca5a5" }}>{queueMetrics?.breakdown?.dead_letter ?? queueMetrics?.dead_letter ?? 0} job(s) in dead-letter queue.</span>
+          <button
+            onClick={handleRetryDeadLetter}
+            disabled={isRetrying}
+            style={{ background: "#f87171", border: "none", color: "#fff", padding: "6px 14px", borderRadius: "6px", fontSize: "11px", fontWeight: 600, cursor: "pointer" }}
+          >
+            {isRetrying ? "Retrying..." : "Retry All Dead Letter"}
+          </button>
+        </div>
+      )}
+      {retryNotice && <div style={{ fontSize: "12px", color: "#54d9c7", marginBottom: "10px" }}>{retryNotice}</div>}
+
+      {/* Controlled Background Worker & Scheduled Jobs */}
+      <Card>
+        <div className="card-title">
+          <div>
+            <span className="eyebrow">BACKGROUND WORKER & CRON AUTOMATIONS</span>
+            <h3>
+              {workerTelemetry.worker?.running ? "Worker Running" : "Worker Standby"}
+              {workerTelemetry.worker?.workerId ? ` · ${workerTelemetry.worker.workerId}` : ""}
+            </h3>
+          </div>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            <button type="button" className="secondary-action" disabled={workerBusy} onClick={() => handleWorkerControl("start")}>
+              Start
+            </button>
+            <button type="button" className="secondary-action" disabled={workerBusy} onClick={() => handleWorkerControl("restart")}>
+              Restart
+            </button>
+            <button type="button" className="danger-action" disabled={workerBusy} onClick={() => handleWorkerControl("stop")}>
+              Stop
+            </button>
+          </div>
+        </div>
+        {workerNotice && <div style={{ fontSize: "11px", color: "#54d9c7", marginBottom: "8px" }}>{workerNotice}</div>}
+        <div style={{ display: "grid", gap: "6px" }}>
+          {(workerTelemetry.schedules || []).map((s: any) => (
+            <div key={s.job_type} className="linked-row static-row">
+              <span>
+                <b>{s.job_type}</b>
+                <small>
+                  Cron: {s.cron_expression} · {s.enabled ? "Enabled" : "Paused"} · Last: {s.last_status || "idle"}
+                  {s.last_run_at ? ` (${new Date(s.last_run_at).toLocaleTimeString()})` : ""}
+                </small>
+              </span>
+              <div style={{ display: "flex", gap: "6px" }}>
+                <button
+                  type="button"
+                  className="secondary-action"
+                  disabled={workerBusy}
+                  onClick={() => handleWorkerControl(s.enabled ? "pause_job" : "resume_job", s.job_type)}
+                >
+                  {s.enabled ? "Pause" : "Resume"}
+                </button>
+                <button
+                  type="button"
+                  className="primary-action"
+                  disabled={workerBusy}
+                  onClick={() => handleWorkerControl("trigger_job", s.job_type)}
+                >
+                  Run Now
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </Card>
+
       <Card>
         <div className="segmented approval-tabs">
           <button className={tab === "Live" ? "chosen" : ""} aria-pressed={tab === "Live"} onClick={() => setTab("Live")}>
@@ -681,712 +908,60 @@ function RevenueWorkspace(
     setQuery: (s: string) => void
     selected: string | null
     setSelected: (s: string | null) => void
+    selectedOutreachLeadIds: string[]
+    setSelectedOutreachLeadIds: (ids: string[]) => void
   }
 ) {
-  const { data, workspace, query, setQuery, selected, setSelected, onImportLeads, onCreateLead, onUpdateLead, onUpdateInvoice } = props
-
-  // CRM Modals
-  const [importOpen, setImportOpen] = useState(false)
-  const [csvRawText, setCsvRawText] = useState("")
-  const [csvPreview, setCsvPreview] = useState<{ headers: string[]; previewRows: string[][]; detectedMapping: Record<string, string>; totalRows: number } | null>(null)
-  const [dedupeReport, setDedupeReport] = useState<any>(null)
-
-  const [addLeadOpen, setAddLeadOpen] = useState(false)
-  const [newLeadForm, setNewLeadForm] = useState({
-    company: "",
-    contact: "",
-    phone: "",
-    website: "",
-    city: "Ahmedabad",
-    category: "General Commercial",
-    value: 25000,
-    notes: "",
-  })
-
-  // Objection Bank State in Lead Details
-  const [selectedObjection, setSelectedObjection] = useState<ObjectionCategory>("ALREADY_HAVE_AGENCY")
-  const [copiedPitch, setCopiedPitch] = useState(false)
-  const [copiedScript, setCopiedScript] = useState(false)
+  const { data, workspace, selectedOutreachLeadIds, setSelectedOutreachLeadIds, onUpdateInvoice } = props
 
   // Invoice Payment & UTR State
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null)
   const [utrInput, setUtrInput] = useState("")
   const [utrNotice, setUtrNotice] = useState("")
 
-  const leads = data.leads.filter((lead) =>
-    `${lead.company} ${lead.contact} ${lead.city || ""} ${lead.category || ""} ${lead.source || ""} ${lead.stage}`.toLowerCase().includes(query.toLowerCase())
-  )
-
-  const selectedLead = data.leads.find((lead) => lead.id === selected) || data.leads[0] || {
-    id: "lead-new",
-    company: "Select or Create a Lead",
-    contact: "No contact",
-    source: "Manual",
-    stage: "New",
-    value: 0,
-    phone: "",
-    city: "Ahmedabad",
-    category: "",
-    campaignId: "campaign-general",
-  }
-
   const invoicesTotal = data.invoices.reduce((total, invoice) => total + invoice.amount, 0)
 
-  // CSV Drag and Drop / Paste Handler
-  const handleCsvTextChange = (text: string) => {
-    setCsvRawText(text)
-    if (!text.trim()) {
-      setCsvPreview(null)
-      setDedupeReport(null)
-      return
-    }
-    const prev = getCSVPreview(text)
-    setCsvPreview(prev)
-    const report = parseAndTriageCSV(text, data.leads)
-    setDedupeReport(report)
+  const sharedRevenueProps = {
+    workspace,
+    data,
+    selectedRecord: props.selectedRecord,
+    onSelectRecord: props.onSelectRecord,
+    onNavigate: props.onNavigate,
+    onImportLeads: props.onImportLeads,
+    onCreateLead: props.onCreateLead,
+    onUpdateLead: props.onUpdateLead,
+    onDeleteLead: props.onDeleteLead,
+    onBulkUpdateLeads: props.onBulkUpdateLeads,
+    onDispatchStateAction: props.onDispatchStateAction,
+    selectedOutreachLeadIds,
+    setSelectedOutreachLeadIds,
   }
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = (event) => {
-      const content = String(event.target?.result || "")
-      handleCsvTextChange(content)
-    }
-    reader.readAsText(file)
-  }
-
-  const executeCsvImport = () => {
-    if (!dedupeReport || dedupeReport.newLeads.length === 0) return
-    const formatted = dedupeReport.newLeads.map((l: ParsedCsvLead, idx: number) => ({
-      id: `lead-import-${Date.now()}-${idx}`,
-      company: l.company,
-      contact: l.contact,
-      phone: l.phone,
-      email: l.email,
-      website: l.website,
-      city: l.city,
-      category: l.category,
-      source: "CSV Import",
-      stage: l.stage || "New",
-      value: l.value,
-      tier: l.tier,
-      fitScore: l.fitScore,
-      triageReasons: l.triageReasons,
-      notes: l.notes,
-      campaignId: "campaign-import",
-      created: new Date().toISOString(),
-    }))
-    if (onImportLeads) onImportLeads(formatted)
-    setImportOpen(false)
-    setCsvRawText("")
-    setCsvPreview(null)
-    setDedupeReport(null)
-  }
-
-  const handleAddManualLead = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!newLeadForm.company.trim()) return
-
-    const triage = triageLead({
-      company: newLeadForm.company,
-      contact: newLeadForm.contact,
-      phone: newLeadForm.phone,
-      website: newLeadForm.website,
-      city: newLeadForm.city,
-      category: newLeadForm.category,
-      notes: newLeadForm.notes,
-    })
-
-    const newLead: Lead = {
-      id: `lead-manual-${Date.now()}`,
-      company: newLeadForm.company.trim(),
-      contact: newLeadForm.contact.trim() || "Business Owner",
-      phone: newLeadForm.phone.trim(),
-      website: newLeadForm.website.trim(),
-      city: newLeadForm.city.trim() || "Ahmedabad",
-      category: newLeadForm.category.trim(),
-      source: "Manual",
-      stage: "New",
-      value: Number(newLeadForm.value) || 25000,
-      tier: triage.tier,
-      fitScore: triage.fitScore,
-      triageReasons: triage.reasons,
-      notes: newLeadForm.notes.trim(),
-      campaignId: "campaign-local",
-      created: new Date().toISOString(),
-    }
-
-    if (onCreateLead) onCreateLead(newLead)
-    setAddLeadOpen(false)
-    setNewLeadForm({
-      company: "",
-      contact: "",
-      phone: "",
-      website: "",
-      city: "Ahmedabad",
-      category: "General Commercial",
-      value: 25000,
-      notes: "",
-    })
-  }
-
-  // 1. Lead Details Workspace
   if (workspace === "Lead details") {
-    const pitch = buildHinglishWhatsAppPitch(selectedLead)
-    const objectionScript = getPersonalizedObjectionScript(selectedObjection, selectedLead.company)
-    const cleanPhone = (selectedLead.phone || "").replace(/[^0-9]/g, "")
-    const waLink = cleanPhone ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(pitch)}` : null
-
-    return (
-      <div className="purpose-page">
-        <Heading
-          eyebrow="REVENUE / LEAD DOSSIER"
-          title={selectedLead.company}
-          detail={`${selectedLead.contact} · ${selectedLead.city || "Ahmedabad"} · ${selectedLead.category || "Commercial"} · ${money(selectedLead.value)}`}
-          action={
-            <div style={{ display: "flex", gap: "8px" }}>
-              {selectedLead.phone && (
-                <a
-                  href={`tel:${selectedLead.phone}`}
-                  className="secondary-action"
-                  style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
-                >
-                  <Phone size={14} /> Call ({selectedLead.phone})
-                </a>
-              )}
-              {waLink && (
-                <a
-                  href={waLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="primary-action"
-                  style={{ display: "inline-flex", alignItems: "center", gap: "6px", background: "#1f8a70" }}
-                >
-                  <MessageSquare size={14} /> Open WhatsApp
-                </a>
-              )}
-            </div>
-          }
-        />
-
-        {/* Triage & Fit Scoring Banner */}
-        <div className="content-columns">
-          <Card>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span className="eyebrow">ICP TRIAGE FIT SCORE</span>
-              <span
-                style={{
-                  fontSize: "11px",
-                  fontWeight: "bold",
-                  padding: "3px 8px",
-                  borderRadius: "4px",
-                  background:
-                    selectedLead.tier === "A"
-                      ? "rgba(84, 217, 199, 0.2)"
-                      : selectedLead.tier === "B"
-                      ? "rgba(56, 189, 248, 0.2)"
-                      : "rgba(224, 186, 126, 0.2)",
-                  color:
-                    selectedLead.tier === "A"
-                      ? "#54d9c7"
-                      : selectedLead.tier === "B"
-                      ? "#38bdf8"
-                      : "#e0ba7e",
-                }}
-              >
-                TIER {selectedLead.tier || "B"} · SCORE {selectedLead.fitScore ?? 75}/100
-              </span>
-            </div>
-            <h3 style={{ margin: "8px 0 4px" }}>{selectedLead.company}</h3>
-            <p style={{ fontSize: "11px", color: "#8daab9", margin: "0 0 10px" }}>
-              Phone: {selectedLead.phone || "Unspecified"} · City: {selectedLead.city || "Ahmedabad"} · Website: {selectedLead.website || "No site"}
-            </p>
-
-            <div style={{ display: "grid", gap: "6px" }}>
-              {(selectedLead.triageReasons || [
-                "Direct Indian mobile reachability verified",
-                "High-value target industry niche fit",
-                "Candidate for sub-2.0s speed optimization and WhatsApp concierge"
-              ]).map((r, i) => (
-                <div key={i} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "#b9cad2" }}>
-                  <Check size={12} style={{ color: "#54d9c7", flexShrink: 0 }} />
-                  <span>{r}</span>
-                </div>
-              ))}
-            </div>
-
-            <div style={{ marginTop: "14px", display: "flex", gap: "8px", alignItems: "center" }}>
-              <span style={{ fontSize: "11px", color: "#839ba7" }}>Move Stage:</span>
-              <select
-                value={selectedLead.stage}
-                onChange={(e) => {
-                  if (onUpdateLead) onUpdateLead(selectedLead.id, { stage: e.target.value })
-                }}
-                style={{
-                  background: "#0a1822",
-                  border: "1px solid #25414f",
-                  color: "#d9e8ed",
-                  borderRadius: "6px",
-                  padding: "4px 8px",
-                  fontSize: "11px",
-                }}
-              >
-                <option value="New">New</option>
-                <option value="Contacted">Contacted</option>
-                <option value="Qualified">Qualified</option>
-                <option value="Proposal">Proposal</option>
-                <option value="Won">Won Deal</option>
-                <option value="Lost">Lost</option>
-              </select>
-            </div>
-          </Card>
-
-          {/* 6-Line Hinglish WhatsApp Pitch */}
-          <Card>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span className="eyebrow">OUTREACH / 6-LINE HINGLISH PITCH</span>
-              <button
-                type="button"
-                className="secondary-action"
-                style={{ fontSize: "10px", padding: "4px 8px" }}
-                onClick={() => {
-                  navigator.clipboard.writeText(pitch)
-                  setCopiedPitch(true)
-                  setTimeout(() => setCopiedPitch(false), 3000)
-                }}
-              >
-                {copiedPitch ? <Check size={12} /> : <Copy size={12} />} {copiedPitch ? "Copied!" : "Copy Pitch"}
-              </button>
-            </div>
-            <pre
-              style={{
-                background: "rgba(10, 24, 34, 0.6)",
-                border: "1px solid #1b3543",
-                borderRadius: "6px",
-                padding: "12px",
-                fontSize: "11px",
-                color: "#e2eef2",
-                whiteSpace: "pre-wrap",
-                fontFamily: "inherit",
-                lineHeight: "1.6",
-                marginTop: "10px",
-              }}
-            >
-              {pitch}
-            </pre>
-          </Card>
-        </div>
-
-        {/* Indian B2B Objection Bank Drawer */}
-        <Card>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-            <div>
-              <span className="eyebrow">INDIAN B2B OBJECTION BANK</span>
-              <h3>Handling Commercial Client Objections</h3>
-            </div>
-            <button
-              type="button"
-              className="secondary-action"
-              style={{ fontSize: "10px", padding: "4px 8px" }}
-              onClick={() => {
-                navigator.clipboard.writeText(objectionScript)
-                setCopiedScript(true)
-                setTimeout(() => setCopiedScript(false), 3000)
-              }}
-            >
-              {copiedScript ? <Check size={12} /> : <Copy size={12} />} {copiedScript ? "Copied Script!" : "Copy Script"}
-            </button>
-          </div>
-
-          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "12px" }}>
-            {Object.keys(OBJECTION_BANK).map((key) => {
-              const obj = OBJECTION_BANK[key as ObjectionCategory]
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setSelectedObjection(key as ObjectionCategory)}
-                  style={{
-                    fontSize: "10px",
-                    padding: "6px 10px",
-                    borderRadius: "6px",
-                    background: selectedObjection === key ? "#184557" : "rgba(255,255,255,0.03)",
-                    border: `1px solid ${selectedObjection === key ? "#38bdf8" : "#203a49"}`,
-                    color: selectedObjection === key ? "#ffffff" : "#8daab9",
-                    cursor: "pointer",
-                  }}
-                >
-                  {obj.title}
-                </button>
-              )
-            })}
-          </div>
-
-          <div
-            style={{
-              background: "rgba(0,0,0,0.2)",
-              border: "1px solid #183340",
-              borderRadius: "6px",
-              padding: "12px",
-            }}
-          >
-            <div style={{ fontSize: "11px", color: "#e0ba7e", marginBottom: "6px" }}>
-              <b>Client says:</b> &ldquo;{OBJECTION_BANK[selectedObjection].clientObjection}&rdquo;
-            </div>
-            <div style={{ fontSize: "12px", color: "#54d9c7", lineHeight: "1.6", whiteSpace: "pre-wrap" }}>
-              {objectionScript}
-            </div>
-
-            <div style={{ marginTop: "10px", borderTop: "1px solid rgba(255,255,255,0.06)", paddingTop: "8px" }}>
-              <span style={{ fontSize: "10px", color: "#839ba7", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                Key Talking Points:
-              </span>
-              <ul style={{ margin: "4px 0 0", paddingLeft: "18px", fontSize: "11px", color: "#8daab9" }}>
-                {OBJECTION_BANK[selectedObjection].talkingPoints.map((tp, idx) => (
-                  <li key={idx}>{tp}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </Card>
-      </div>
-    )
+    return <LeadDetailsWorkspace {...sharedRevenueProps} />
   }
 
-  // 2. Lead CRM Workspace (with CSV Import, Export, and Add Lead)
   if (workspace === "Lead CRM" || workspace === "Lead discovery") {
-    return (
-      <div className="purpose-page">
-        <Heading
-          eyebrow="REVENUE / CRM"
-          title="Lead CRM"
-          detail="Shared commercial lead book with Indian phone normalization, ICP Fit Scoring, CSV Import/Export, and WhatsApp outreach."
-          action={
-            <div style={{ display: "flex", gap: "8px" }}>
-              <button
-                type="button"
-                className="secondary-action"
-                onClick={() => {
-                  const csvData = exportLeadsToCSV(data.leads)
-                  triggerDownload(csvData, `thalos-leads-${new Date().toISOString().split("T")[0]}.csv`)
-                }}
-                disabled={data.leads.length === 0}
-                style={{ fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "6px" }}
-              >
-                <Download size={14} /> Export CSV
-              </button>
-              <button
-                type="button"
-                className="secondary-action"
-                onClick={() => setImportOpen(true)}
-                style={{ fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "6px" }}
-              >
-                <Upload size={14} /> Import CSV
-              </button>
-              <button
-                type="button"
-                className="primary-action"
-                onClick={() => setAddLeadOpen(true)}
-                style={{ fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "6px" }}
-              >
-                <Plus size={14} /> Add Lead
-              </button>
-            </div>
-          }
-        />
-
-        {/* CSV Import Modal */}
-        {importOpen && (
-          <div
-            style={{
-              position: "fixed",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              background: "rgba(0,0,0,0.8)",
-              zIndex: 100,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "20px",
-            }}
-          >
-            <div
-              style={{
-                background: "#0c1720",
-                border: "1px solid #1c3c4c",
-                borderRadius: "10px",
-                width: "100%",
-                maxWidth: "680px",
-                maxHeight: "90vh",
-                overflowY: "auto",
-                padding: "20px",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
-                <div>
-                  <span className="eyebrow">IMPORT WIZARD</span>
-                  <h3 style={{ margin: "2px 0 0" }}>Import CSV Spreadsheet</h3>
-                </div>
-                <button type="button" className="icon-button" onClick={() => setImportOpen(false)}>
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div style={{ display: "grid", gap: "12px" }}>
-                <label className="form-field">
-                  <span style={{ fontSize: "10px", color: "#8daab9" }}>Upload .csv or .tsv file</span>
-                  <input type="file" accept=".csv,.tsv,.txt" onChange={handleFileUpload} />
-                </label>
-
-                <label className="form-field">
-                  <span style={{ fontSize: "10px", color: "#8daab9" }}>Or Paste Raw CSV Data</span>
-                  <textarea
-                    rows={4}
-                    placeholder="Company, Contact, Phone, Website, City, Value..."
-                    value={csvRawText}
-                    onChange={(e) => handleCsvTextChange(e.target.value)}
-                    style={{ fontSize: "11px", fontFamily: "monospace" }}
-                  />
-                </label>
-
-                {csvPreview && (
-                  <div style={{ background: "rgba(255,255,255,0.02)", padding: "10px", borderRadius: "6px", border: "1px solid #1c3846" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", marginBottom: "6px" }}>
-                      <span><b>Detected Columns:</b> {Object.keys(csvPreview.detectedMapping).join(", ") || "Auto-mapping"}</span>
-                      <span style={{ color: "#54d9c7" }}>Total Rows: {csvPreview.totalRows}</span>
-                    </div>
-
-                    {dedupeReport && (
-                      <div style={{ fontSize: "11px", padding: "6px 8px", background: "rgba(84, 217, 199, 0.08)", borderRadius: "4px", color: "#54d9c7", marginBottom: "8px" }}>
-                        ✓ Ready to import <b>{dedupeReport.newLeads.length}</b> new leads ({dedupeReport.duplicates.length} duplicate/empty rows skipped).
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "10px" }}>
-                  <button type="button" className="secondary-action" onClick={() => setImportOpen(false)}>
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="primary-action"
-                    disabled={!dedupeReport || dedupeReport.newLeads.length === 0}
-                    onClick={executeCsvImport}
-                  >
-                    Import {dedupeReport?.newLeads?.length || 0} Leads
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Add Lead Modal */}
-        {addLeadOpen && (
-          <div
-            style={{
-              position: "fixed",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              background: "rgba(0,0,0,0.8)",
-              zIndex: 100,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "20px",
-            }}
-          >
-            <form
-              onSubmit={handleAddManualLead}
-              style={{
-                background: "#0c1720",
-                border: "1px solid #1c3c4c",
-                borderRadius: "10px",
-                width: "100%",
-                maxWidth: "520px",
-                padding: "20px",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
-                <div>
-                  <span className="eyebrow">NEW LEAD</span>
-                  <h3 style={{ margin: "2px 0 0" }}>Add Commercial Lead</h3>
-                </div>
-                <button type="button" className="icon-button" onClick={() => setAddLeadOpen(false)}>
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div style={{ display: "grid", gap: "10px" }}>
-                <label className="form-field">
-                  <span style={{ fontSize: "10px", color: "#8daab9" }}>Company Name *</span>
-                  <input
-                    required
-                    placeholder="e.g. Shalby Dental Clinic"
-                    value={newLeadForm.company}
-                    onChange={(e) => setNewLeadForm({ ...newLeadForm, company: e.target.value })}
-                  />
-                </label>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Contact Person</span>
-                    <input
-                      placeholder="e.g. Dr. Patel"
-                      value={newLeadForm.contact}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, contact: e.target.value })}
-                    />
-                  </label>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Mobile Phone (+91)</span>
-                    <input
-                      placeholder="e.g. 9825012345"
-                      value={newLeadForm.phone}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, phone: e.target.value })}
-                    />
-                  </label>
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>City</span>
-                    <input
-                      placeholder="Ahmedabad"
-                      value={newLeadForm.city}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, city: e.target.value })}
-                    />
-                  </label>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Category / Industry</span>
-                    <input
-                      placeholder="e.g. Clinic / Doctor"
-                      value={newLeadForm.category}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, category: e.target.value })}
-                    />
-                  </label>
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Website URL</span>
-                    <input
-                      placeholder="https://..."
-                      value={newLeadForm.website}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, website: e.target.value })}
-                    />
-                  </label>
-                  <label className="form-field">
-                    <span style={{ fontSize: "10px", color: "#8daab9" }}>Potential Deal Value (₹)</span>
-                    <input
-                      type="number"
-                      placeholder="25000"
-                      value={newLeadForm.value}
-                      onChange={(e) => setNewLeadForm({ ...newLeadForm, value: Number(e.target.value) })}
-                    />
-                  </label>
-                </div>
-
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "12px" }}>
-                  <button type="button" className="secondary-action" onClick={() => setAddLeadOpen(false)}>
-                    Cancel
-                  </button>
-                  <button type="submit" className="primary-action">
-                    Save Lead
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        )}
-
-        <Card>
-          <div className="toolbar-row">
-            <label className="search-box">
-              <Search size={15} />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                aria-label="Search leads"
-                placeholder="Search leads by company, contact, city, stage…"
-              />
-            </label>
-            <span style={{ fontSize: "11px", color: "#8daab9" }}>{leads.length} Active Records</span>
-          </div>
-
-          <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
-            {leads.map((lead) => (
-              <button
-                className="linked-row"
-                key={lead.id}
-                onClick={() => {
-                  setSelected(lead.id)
-                  props.onNavigate("Revenue", "Lead details")
-                }}
-                style={{ textAlign: "left", display: "flex", alignItems: "center", justifyContent: "space-between" }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <span className="round-icon cyan">{lead.company[0]}</span>
-                  <div>
-                    <b>{lead.company} · {lead.contact}</b>
-                    <small>
-                      {lead.city || "Ahmedabad"} · {lead.phone || "No phone"} · {money(lead.value)}
-                    </small>
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <span
-                    style={{
-                      fontSize: "9px",
-                      fontWeight: "bold",
-                      padding: "2px 6px",
-                      borderRadius: "4px",
-                      background:
-                        lead.tier === "A"
-                          ? "rgba(84, 217, 199, 0.15)"
-                          : lead.tier === "B"
-                          ? "rgba(56, 189, 248, 0.15)"
-                          : "rgba(224, 186, 126, 0.15)",
-                      color:
-                        lead.tier === "A"
-                          ? "#54d9c7"
-                          : lead.tier === "B"
-                          ? "#38bdf8"
-                          : "#e0ba7e",
-                    }}
-                  >
-                    TIER {lead.tier || "B"} ({lead.fitScore || 75})
-                  </span>
-                  <span className="row-status">{lead.stage}</span>
-                  <ArrowRight size={14} />
-                </div>
-              </button>
-            ))}
-
-            {leads.length === 0 && (
-              <div style={{ textAlign: "center", padding: "24px 0", color: "#8daab9" }}>
-                <p>No leads found in CRM.</p>
-                <button
-                  type="button"
-                  className="primary-action"
-                  onClick={() => setImportOpen(true)}
-                  style={{ marginTop: "8px" }}
-                >
-                  <Upload size={14} style={{ marginRight: 6 }} /> Import Your First CSV
-                </button>
-              </div>
-            )}
-          </div>
-        </Card>
-      </div>
-    )
+    return <LeadCrmWorkspace {...sharedRevenueProps} />
   }
 
-  // 3. Proposals & Invoices (with Live NPCI UPI QR & 12-Digit Bank UTR Advance Gate)
+  if (workspace === "Sales pipeline") {
+    return <SalesPipelineWorkspace {...sharedRevenueProps} />
+  }
+
+  if (workspace === "Outreach studio") {
+    return <OutreachStudioWorkspace {...sharedRevenueProps} />
+  }
+
+  if (workspace === "Communication centre") {
+    return <CommunicationCentreWorkspace {...sharedRevenueProps} />
+  }
+
+  if (workspace === "Overview" || workspace === "Revenue intelligence") {
+    return <RevenueOverviewWorkspace {...sharedRevenueProps} />
+  }
+
+  // Proposals & Invoices (with Live NPCI UPI QR & 12-Digit Bank UTR Advance Gate)
   if (workspace === "Proposals & invoices" || workspace === "Finance") {
     const activeInvoice = data.invoices.find((i) => i.id === selectedInvoiceId) || data.invoices[0] || {
       id: "invoice-sample",
@@ -1587,44 +1162,8 @@ function RevenueWorkspace(
     )
   }
 
-  // Fallback for other Revenue workspaces
-  return (
-    <div className="purpose-page">
-      <Heading
-        eyebrow={`REVENUE / ${workspace.toUpperCase()}`}
-        title={workspace}
-        detail="Opportunity and commercial momentum engine."
-      />
-      <Card>
-        <div className="toolbar-row">
-          <label className="search-box">
-            <Search size={15} />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search records…" />
-          </label>
-        </div>
-        <div style={{ display: "grid", gap: "6px" }}>
-          {leads.map((lead) => (
-            <button
-              className="linked-row"
-              key={lead.id}
-              onClick={() => {
-                setSelected(lead.id)
-                props.onNavigate("Revenue", "Lead details")
-              }}
-            >
-              <span className="round-icon cyan">{lead.company[0]}</span>
-              <span>
-                <b>{lead.company} · {lead.contact}</b>
-                <small>{lead.city || "Ahmedabad"} · {money(lead.value)}</small>
-              </span>
-              <span className="row-status">{lead.stage}</span>
-              <ArrowRight size={14} />
-            </button>
-          ))}
-        </div>
-      </Card>
-    </div>
-  )
+  // Fallback for any other Revenue workspace
+  return <RevenueOverviewWorkspace {...sharedRevenueProps} />
 }
 
 function clientNameFor(data: DemoState, id: string) {
@@ -1739,14 +1278,8 @@ function DigitalPage(
 function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, ws: string) => void }) {
   const [supabaseUrl, setSupabaseUrl] = useState("")
   const [supabaseServiceRoleKey, setSupabaseServiceRoleKey] = useState("")
-  const [supabaseAnonKey, setSupabaseAnonKey] = useState("")
   const [groqKey, setGroqKey] = useState("")
-  const [groqModel, setGroqModel] = useState("llama-3.3-70b-versatile")
   const [geminiKey, setGeminiKey] = useState("")
-  const [geminiModel, setGeminiModel] = useState("gemini-2.5-flash")
-  const [openaiKey, setOpenaiKey] = useState("")
-  const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini")
-  const [tavilyKey, setTavilyKey] = useState("")
 
   // Voice Settings State
   const [voiceConfig, setVoiceConfig] = useState<VoiceSettings>(() => getStoredVoiceSettings())
@@ -1759,12 +1292,31 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
 
   const [testResults, setTestResults] = useState<Record<string, string>>({})
   const [status, setStatus] = useState<any>(null)
+  const [statusLoading, setStatusLoading] = useState(false)
+  const [statusError, setStatusError] = useState("")
+
+  const loadStatus = async (live = false) => {
+    setStatusLoading(true)
+    setStatusError("")
+    try {
+      const data = await fetchIntegrationsStatus(live)
+      setStatus(data)
+      if (data?.supabase?.url && !data.supabase.url.includes("placeholder") && !data.supabase.url.includes("your-project")) {
+        setSupabaseUrl((prev) => prev || data.supabase.url)
+      }
+    } catch (err: any) {
+      setStatusError(err?.message || "Unable to fetch integration health from backend")
+    } finally {
+      setStatusLoading(false)
+    }
+  }
 
   useEffect(() => {
-    fetch("/api/integrations/status")
-      .then((r) => r.json())
-      .then((data) => setStatus(data))
-      .catch(() => {})
+    void loadStatus(false)
+    const timer = setInterval(() => {
+      void loadStatus(false)
+    }, 60000)
+    return () => clearInterval(timer)
   }, [])
 
   const handleSaveUpi = (e: React.FormEvent) => {
@@ -1793,28 +1345,108 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
     }
   }
 
+  const [savingKeys, setSavingKeys] = useState(false)
+  const [saveKeysNotice, setSaveKeysNotice] = useState("")
+
   const testConnection = async (provider: string) => {
-    setTestResults((prev) => ({ ...prev, [provider]: "Testing connection…" }))
+    setTestResults((prev) => ({ ...prev, [provider]: "Testing live connection…" }))
     try {
-      const res = await fetch(`/api/integrations/${provider}/test`, { method: "POST" })
-      const data = await res.json()
-      if (res.ok && data.success) {
-        setTestResults((prev) => ({ ...prev, [provider]: `✓ Connected (${data.model || data.message || "OK"})` }))
+      const data = await testBackendIntegration(provider)
+      const ok = data.result?.success ?? data.success
+      const latency = data.result?.latencyMs ?? data.latencyMs
+      const detail = data.result?.detail ?? data.detail ?? data.message
+      const errorMsg = data.result?.error ?? data.error ?? data.message
+      const category = data.result?.errorCategory ?? data.errorCategory
+      if (ok) {
+        setTestResults((prev) => ({
+          ...prev,
+          [provider]: `✓ Connected (${detail || "OK"}${typeof latency === "number" ? ` · ${latency}ms` : ""})`,
+        }))
       } else {
-        setTestResults((prev) => ({ ...prev, [provider]: `Failed: ${data.error || data.message || "Check key"}` }))
+        setTestResults((prev) => ({
+          ...prev,
+          [provider]: `Disconnected${category ? ` [${category}]` : ""}: ${errorMsg || "Check credentials"}`,
+        }))
       }
+      await loadStatus(false)
     } catch (err: any) {
       setTestResults((prev) => ({ ...prev, [provider]: `Offline: ${err.message}` }))
     }
   }
+
+  const formatTimestamp = (iso?: string | null) => {
+    if (!iso) return "Never"
+    try {
+      return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    } catch {
+      return iso
+    }
+  }
+
+  const renderProviderTelemetry = (providerKey: string, fallbackName: string) => {
+    const p = providerKey === "supabase" ? status?.providers?.supabase ?? status?.supabase : status?.providers?.[providerKey]
+    if (!p) {
+      return (
+        <div style={{ fontSize: "10px", color: "#8daab9", marginTop: "6px" }}>
+          Status: {statusLoading ? "Checking server..." : "Awaiting server check"}
+        </div>
+      )
+    }
+    const configured = Boolean(p.configured)
+    const connected = Boolean(p.connected)
+    const badgeColor = connected ? "#54d9c7" : configured ? "#f87171" : "#e0ba7e"
+    const badgeLabel = connected ? "Connected" : configured ? "Disconnected" : "Not configured"
+
+    return (
+      <div style={{ marginTop: "8px", padding: "8px", borderRadius: "6px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)", fontSize: "10px", display: "grid", gap: "3px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span style={{ color: "#d7e5ea", fontWeight: 600 }}>{p.displayName || fallbackName}</span>
+          <span style={{ color: badgeColor, fontWeight: 600 }}>
+            {configured ? "Configured" : "Not configured"} · {badgeLabel}
+          </span>
+        </div>
+        {p.hint && <div style={{ color: "#8daab9" }}>Key hint: <code>{p.hint}</code></div>}
+        <div style={{ color: "#8daab9", display: "flex", flexWrap: "wrap", gap: "8px" }}>
+          <span>Last checked: {formatTimestamp(p.lastCheckedAt)}</span>
+          <span>Last success: {formatTimestamp(p.lastSuccessAt)}</span>
+          {typeof p.latencyMs === "number" && <span>Latency: {p.latencyMs}ms</span>}
+        </div>
+        {(p.errorSummary || p.error) && !connected && (
+          <div style={{ color: "#fda4af" }}>
+            {p.errorCategory ? `[${p.errorCategory}] ` : ""}{p.errorSummary || p.error}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  const supaStatus = status?.supabase
+  const groqStatus = status?.providers?.groq
+  const geminiStatus = status?.providers?.gemini
 
   return (
     <div className="purpose-page">
       <Heading
         eyebrow="EXECUTION & SETTINGS / INTEGRATIONS"
         title="Keys, Payments & Voice Configuration"
-        detail="Configure your NPCI UPI payment VPA, voice synthesis, AI providers (Groq, Gemini, OpenAI), and search keys."
+        detail="Configure your Supabase backend project, encrypted AI provider keys (Groq, Gemini), NPCI UPI VPA, and voice engine."
+        action={
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            <button type="button" className="secondary-action" onClick={() => void loadStatus(false)} disabled={statusLoading}>
+              <RefreshCw size={14} className={statusLoading ? "animate-spin" : ""} /> Refresh Status
+            </button>
+            <button type="button" className="primary-action" onClick={() => void loadStatus(true)} disabled={statusLoading}>
+              <Zap size={14} /> Recheck Live
+            </button>
+          </div>
+        }
       />
+
+      {statusError && (
+        <div style={{ padding: "8px 12px", borderRadius: "8px", background: "rgba(248,113,113,0.12)", border: "1px solid rgba(248,113,113,0.3)", color: "#fda4af", fontSize: "11px", marginBottom: "10px" }}>
+          Integration status check error: {statusError}
+        </div>
+      )}
 
       <div style={{ display: "grid", gap: "14px" }}>
         {/* UPI Payment Gateway Configuration Card */}
@@ -1923,19 +1555,82 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
           </div>
         </Card>
 
+        {/* Supabase Backend Database & Storage Card */}
+        <Card>
+          <div className="card-title">
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <span className="round-icon cyan"><Database size={15} /></span>
+              <div>
+                <span className="eyebrow">PERSISTENT DATABASE & STORAGE</span>
+                <h3>Supabase Project ({supaStatus?.expectedProjectRef || "bsrwfaltzhrqyjatojgc"})</h3>
+              </div>
+            </div>
+            <span style={{ fontSize: "10px", color: supaStatus?.connected ? "#54d9c7" : supaStatus?.configured ? "#f87171" : "#e0ba7e" }}>
+              {supaStatus?.connected ? "Connected" : supaStatus?.configured ? "Disconnected" : "Not configured"}
+            </span>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "10px", marginTop: "8px" }}>
+            <label className="form-field">
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>Supabase URL (Project bsrwfaltzhrqyjatojgc)</span>
+              <input
+                type="url"
+                placeholder="https://bsrwfaltzhrqyjatojgc.supabase.co"
+                value={supabaseUrl}
+                onChange={(e) => setSupabaseUrl(e.target.value)}
+              />
+            </label>
+            <label className="form-field">
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>
+                Supabase Service Role Key (server-only{supaStatus?.serviceRoleHint ? ` · stored: ${supaStatus.serviceRoleHint}` : ""})
+              </span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Enter Service Role Key (never exposed to browser)"
+                value={supabaseServiceRoleKey}
+                onChange={(e) => setSupabaseServiceRoleKey(e.target.value)}
+              />
+            </label>
+          </div>
+
+          {renderProviderTelemetry("supabase", "Supabase Database & Storage")}
+
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" }}>
+            <button type="button" className="secondary-action" onClick={() => void testConnection("supabase")}>
+              <Zap size={13} /> Test Supabase
+            </button>
+            {testResults.supabase && <span style={{ fontSize: "10px" }}>{testResults.supabase}</span>}
+          </div>
+        </Card>
+
         {/* AI Providers Section */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "12px" }}>
           <Card>
             <div className="card-title">
-              <span className="eyebrow">FAST INFERENCE</span>
-              <h3>Groq Cloud</h3>
+              <div>
+                <span className="eyebrow">FAST INFERENCE</span>
+                <h3>Groq Cloud</h3>
+              </div>
+              <span style={{ fontSize: "10px", color: groqStatus?.connected ? "#54d9c7" : groqStatus?.configured ? "#f87171" : "#e0ba7e" }}>
+                {groqStatus?.connected ? "Connected" : groqStatus?.configured ? "Configured" : "Not configured"}
+              </span>
             </div>
             <label className="form-field">
-              <span style={{ fontSize: "10px", color: "#8daab9" }}>Groq API Key (gsk_...)</span>
-              <input type="password" placeholder="Enter Groq Key" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} />
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>
+                Groq API Key (gsk_...{groqStatus?.hint ? ` · stored: ${groqStatus.hint}` : ""})
+              </span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Enter Groq Key"
+                value={groqKey}
+                onChange={(e) => setGroqKey(e.target.value)}
+              />
             </label>
-            <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px" }}>
-              <button className="secondary-action" onClick={() => testConnection("groq")}>
+            {renderProviderTelemetry("groq", "Groq Cloud")}
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" }}>
+              <button type="button" className="secondary-action" onClick={() => void testConnection("groq")}>
                 <Zap size={13} /> Test Groq
               </button>
               {testResults.groq && <span style={{ fontSize: "10px" }}>{testResults.groq}</span>}
@@ -1944,20 +1639,77 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
 
           <Card>
             <div className="card-title">
-              <span className="eyebrow">QUALITY & REASONING</span>
-              <h3>Google Gemini</h3>
+              <div>
+                <span className="eyebrow">QUALITY & REASONING</span>
+                <h3>Google Gemini</h3>
+              </div>
+              <span style={{ fontSize: "10px", color: geminiStatus?.connected ? "#54d9c7" : geminiStatus?.configured ? "#f87171" : "#e0ba7e" }}>
+                {geminiStatus?.connected ? "Connected" : geminiStatus?.configured ? "Configured" : "Not configured"}
+              </span>
             </div>
             <label className="form-field">
-              <span style={{ fontSize: "10px", color: "#8daab9" }}>Gemini API Key (AIza...)</span>
-              <input type="password" placeholder="Enter Gemini Key" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} />
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>
+                Gemini API Key (AIza...{geminiStatus?.hint ? ` · stored: ${geminiStatus.hint}` : ""})
+              </span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Enter Gemini Key"
+                value={geminiKey}
+                onChange={(e) => setGeminiKey(e.target.value)}
+              />
             </label>
-            <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px" }}>
-              <button className="secondary-action" onClick={() => testConnection("gemini")}>
+            {renderProviderTelemetry("gemini", "Google Gemini")}
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" }}>
+              <button type="button" className="secondary-action" onClick={() => void testConnection("gemini")}>
                 <Zap size={13} /> Test Gemini
               </button>
               {testResults.gemini && <span style={{ fontSize: "10px" }}>{testResults.gemini}</span>}
             </div>
           </Card>
+        </div>
+
+        <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="primary-action"
+            onClick={async () => {
+              setSavingKeys(true)
+              setSaveKeysNotice("")
+              try {
+                const payload: Record<string, string> = {}
+                if (supabaseUrl.trim()) payload.supabaseUrl = supabaseUrl.trim()
+                if (supabaseServiceRoleKey.trim()) payload.supabaseServiceRoleKey = supabaseServiceRoleKey.trim()
+                if (groqKey.trim()) payload.groqApiKey = groqKey.trim()
+                if (geminiKey.trim()) payload.geminiApiKey = geminiKey.trim()
+
+                if (Object.keys(payload).length === 0) {
+                  setSaveKeysNotice("Enter at least one URL or API key to save.")
+                  return
+                }
+
+                await saveBackendSettings(payload)
+                setSupabaseServiceRoleKey("")
+                setGroqKey("")
+                setGeminiKey("")
+                setSaveKeysNotice("✓ Encrypted & saved on server. Running live check…")
+                await loadStatus(true)
+                setSaveKeysNotice("✓ Encrypted & verified against server.")
+              } catch (e: any) {
+                setSaveKeysNotice(`Save error: ${e.message}`)
+              } finally {
+                setSavingKeys(false)
+              }
+            }}
+            disabled={savingKeys}
+          >
+            <Check size={14} style={{ marginRight: 6 }} /> {savingKeys ? "Encrypting & Saving..." : "Save API Keys to Encrypted Vault"}
+          </button>
+          {saveKeysNotice && (
+            <span style={{ fontSize: "11px", color: saveKeysNotice.includes("error") || saveKeysNotice.includes("Enter") ? "#f87171" : "#54d9c7" }}>
+              {saveKeysNotice}
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -1970,16 +1722,20 @@ function SystemHealthWorkspace() {
 
   const checkHealth = () => {
     setLoading(true)
-    fetch("/health/ready")
+    fetch(buildApiUrl("/health/ready"))
       .then((r) => r.json())
       .then((d) => setHealth(d))
-      .catch(() => setHealth({ status: "not_ready", checks: { database: "unreachable" } }))
+      .catch(() => setHealth({ status: "not_ready", checks: { database: "unreachable", vault: "unreachable" } }))
       .finally(() => setLoading(false))
   }
 
   useEffect(() => {
     checkHealth()
   }, [])
+
+  const vaultStatus = health?.checks?.vault || "unknown"
+  const dbStatus = health?.checks?.database || "unknown"
+  const vaultOk = vaultStatus === "ok"
 
   return (
     <div className="purpose-page">
@@ -1996,14 +1752,16 @@ function SystemHealthWorkspace() {
       <div className="metric-row">
         <Card>
           <span>System Status</span>
-          <strong style={{ color: health?.status === "ready" ? "#54d9c7" : "#e0ba7e" }}>
-            {health?.status === "ready" ? "READY" : "DIAGNOSTIC"}
+          <strong style={{ color: health?.status === "ready" ? "#54d9c7" : "#fb7185" }}>
+            {health?.status === "ready" ? "READY" : health ? "DEGRADED" : "CHECKING"}
           </strong>
-          <small>Runtime telemetry active</small>
+          <small>Database: {dbStatus}</small>
         </Card>
         <Card>
           <span>Vault Encryption</span>
-          <strong style={{ color: "#54d9e8" }}>ACTIVE</strong>
+          <strong style={{ color: vaultOk ? "#54d9e8" : "#fb7185" }}>
+            {vaultOk ? "ACTIVE" : vaultStatus.toUpperCase()}
+          </strong>
           <small>AES-256-GCM Envelope</small>
         </Card>
       </div>
@@ -2013,7 +1771,109 @@ function SystemHealthWorkspace() {
 
 function AgentsPage(props: Props & { selected: string | null; setSelected: (s: string | null) => void }) {
   const { data, workspace, selected, setSelected, onNavigate } = props
-  const agent = data.agents.find((a) => a.id === selected) || data.agents[0]
+  const [liveAgents, setLiveAgents] = useState<any[]>([])
+  const [liveTools, setLiveTools] = useState<any[]>([])
+  const [modelsData, setModelsData] = useState<any>(null)
+  const [preferredModel, setPreferredModel] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      return window.localStorage?.getItem("thalos_preferred_model") || "auto"
+    }
+    return "auto"
+  })
+  const [taskInput, setTaskInput] = useState("")
+  const [delegating, setDelegating] = useState(false)
+  const [delegationNotice, setDelegationNotice] = useState("")
+
+  useEffect(() => {
+    fetchBackendAgents()
+      .then((res) => setLiveAgents(res.agents || []))
+      .catch((e) => console.warn("Agents catalogue notice:", e))
+    fetchBackendTools()
+      .then((res) => setLiveTools(res.tools || []))
+      .catch((e) => console.warn("Tools catalogue notice:", e))
+    fetchModelsCatalogue()
+      .then((res) => setModelsData(res))
+      .catch((e) => console.warn("Models catalogue notice:", e))
+  }, [])
+
+  // Preserve canonical specialist identities from UI + enrich with backend live config
+  const roster = useMemo(() => {
+    const backendById = new Map(liveAgents.map((a) => [String(a.agent_id).toLowerCase(), a]))
+    return data.agents.map((uiAgent) => {
+      const normalized = uiAgent.id.replace(/^agent-/, "").toLowerCase()
+      const aliasMap: Record<string, string> = { chief: "thalos", forge: "closer", ledger: "analyst", keeper: "researcher", watchdog: "operator" }
+      const canonicalId = aliasMap[normalized] || normalized
+      const live = backendById.get(canonicalId) || backendById.get(normalized)
+      return {
+        ...uiAgent,
+        canonicalId: live?.agent_id || canonicalId,
+        mission: live?.mission || uiAgent.role,
+        status: live?.status || uiAgent.status,
+        allowedTools: Array.isArray(live?.allowed_tools) ? live.allowed_tools : [],
+        modelCapability: live?.model_capability || "fast",
+        approvalPolicy: live?.approval_policy || "notify",
+      }
+    })
+  }, [data.agents, liveAgents])
+
+  const agent = roster.find((a) => a.id === selected) || roster[0]
+  const agentTools = useMemo(() => {
+    if (agent.allowedTools.length === 0) return liveTools
+    const allowed = new Set(agent.allowedTools)
+    return liveTools.filter((t) => allowed.has(t.tool_id))
+  }, [liveTools, agent])
+
+  const handleModelOverride = async (nextModelId: string) => {
+    setPreferredModel(nextModelId)
+    const selectedMeta = (modelsData?.models || []).find((m: any) => m.id === nextModelId)
+    if (typeof window !== "undefined") {
+      window.localStorage?.setItem("thalos_preferred_model", nextModelId)
+      if (selectedMeta?.provider) {
+        window.localStorage?.setItem("thalos_preferred_provider", selectedMeta.provider)
+      } else {
+        window.localStorage?.removeItem("thalos_preferred_provider")
+      }
+    }
+    if (selectedMeta?.provider && nextModelId !== "auto") {
+      try {
+        const keyMap: Record<string, string> = {
+          groq: "groqPrimaryModel",
+          gemini: "geminiPrimaryModel",
+          openai: "openaiPrimaryModel",
+        }
+        const field = keyMap[selectedMeta.provider]
+        if (field) {
+          await saveBackendSettings({ [field]: nextModelId })
+        }
+      } catch {
+        // Non-fatal if settings update fails offline
+      }
+    }
+  }
+
+  const handleDelegateTask = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!taskInput.trim()) return
+    setDelegating(true)
+    setDelegationNotice("")
+    try {
+      const res = await delegateToBackendAgent(agent.canonicalId, {
+        task_type: workspace.toLowerCase().replace(/\s+/g, "_"),
+        input: { prompt: taskInput.trim() },
+      })
+      const d = res.delegation
+      setDelegationNotice(
+        d?.status === "awaiting_approval"
+          ? `Delegated to ${agent.name}: queued for founder approval.`
+          : d?.evidence || d?.output?.summary || `Delegated to ${agent.name} (${d?.status || "completed"}).`
+      )
+      setTaskInput("")
+    } catch (err: any) {
+      setDelegationNotice(`Delegation error: ${err?.message || "Failed to execute specialist task"}`)
+    } finally {
+      setDelegating(false)
+    }
+  }
 
   return (
     <div className="purpose-page">
@@ -2025,7 +1885,7 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
       <div className="content-columns">
         <Card>
           <div className="card-title"><h3>Specialist Roster</h3></div>
-          {data.agents.map((a) => (
+          {roster.map((a) => (
             <button
               className="linked-row"
               key={a.id}
@@ -2033,19 +1893,74 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
               style={{ borderColor: agent.id === a.id ? "#54d9c7" : undefined }}
             >
               <span className="round-icon violet">{a.initials}</span>
-              <span><b>{a.name}</b><small>{a.role}</small></span>
+              <span><b>{a.name}</b><small>{a.mission}</small></span>
               <span className="row-status">{a.status}</span>
             </button>
           ))}
         </Card>
         <Card>
           <div className="detail-box">
-            <span className="eyebrow">SELECTED AGENT</span>
+            <span className="eyebrow">SELECTED AGENT · {agent.canonicalId.toUpperCase()}</span>
             <h3>{agent.name}</h3>
-            <p>{agent.role} · Status: {agent.status}</p>
+            <p>{agent.mission} · Policy: {agent.approvalPolicy} · Capability: {agent.modelCapability}</p>
             <div style={{ marginTop: "12px", fontSize: "11px", color: "#8daab9" }}>
               Coordinated by THALOS central intelligence with human approval boundary on external actions.
             </div>
+
+            {modelsData && (
+              <div style={{ marginTop: "14px", padding: "10px", background: "rgba(255,255,255,0.03)", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.07)" }}>
+                <span className="eyebrow">ACTIVE MODEL ROUTING</span>
+                <div style={{ fontSize: "12px", color: "#54d9c7", fontWeight: 600, marginTop: "4px" }}>
+                  Primary: {modelsData.primaryProvider?.toUpperCase()} ({preferredModel === "auto" ? (modelsData.activeModels?.groq || "Groq Cloud") : preferredModel})
+                </div>
+                {Array.isArray(modelsData.models) && (
+                  <label className="form-field" style={{ marginTop: "8px", marginBottom: 0 }}>
+                    <span>Override model for THALOS Intelligence</span>
+                    <select value={preferredModel} onChange={(e) => handleModelOverride(e.target.value)}>
+                      <option value="auto">Automatic routing ({agent.modelCapability})</option>
+                      {modelsData.models.map((m: any) => (
+                        <option key={m.id} value={m.id}>{m.provider.toUpperCase()} · {m.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+
+            <form onSubmit={handleDelegateTask} style={{ marginTop: "14px", display: "grid", gap: "8px" }}>
+              <label className="form-field" style={{ margin: 0 }}>
+                <span>Delegate Bounded Task to {agent.name}</span>
+                <input
+                  value={taskInput}
+                  onChange={(e) => setTaskInput(e.target.value)}
+                  placeholder={`Ask ${agent.name} to run a scoped action...`}
+                />
+              </label>
+              <button type="submit" className="primary-action" disabled={delegating || !taskInput.trim()}>
+                <Send size={13} /> {delegating ? "Running Specialist..." : `Run ${agent.name}`}
+              </button>
+              {delegationNotice && (
+                <div style={{ fontSize: "11px", color: delegationNotice.startsWith("Delegation error") ? "#fb7185" : "#54d9c7" }}>
+                  {delegationNotice}
+                </div>
+              )}
+            </form>
+
+            {agentTools.length > 0 && (
+              <div style={{ marginTop: "14px" }}>
+                <span className="eyebrow">ASSIGNED & PERMITTED TOOLS ({agentTools.length} SHOWN)</span>
+                <div style={{ display: "grid", gap: "6px", marginTop: "6px", maxHeight: "200px", overflowY: "auto" }}>
+                  {agentTools.slice(0, 10).map((t) => (
+                    <div key={t.tool_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", padding: "6px 8px", background: "rgba(255,255,255,0.02)", borderRadius: "4px" }}>
+                      <span><b>{t.display_name || t.tool_id}</b> <small style={{ color: "#8daab9" }}>({t.category})</small></span>
+                      <span style={{ fontSize: "10px", color: t.requires_approval ? "#e0ba7e" : "#54d9c7" }}>
+                        {t.requires_approval ? "Approval Gate" : "Autonomous"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </Card>
       </div>
@@ -2055,17 +1970,151 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
 
 function KnowledgePage(props: Props & { query: string; setQuery: (s: string) => void; selected: string | null; setSelected: (s: string | null) => void }) {
   const { data, workspace, query, setQuery, selected, setSelected, onNavigate } = props
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
+  const [category, setCategory] = useState("general")
+  const [tags, setTags] = useState("")
+  const [uploading, setUploading] = useState(false)
+  const [uploadResult, setUploadResult] = useState("")
+  const [searchResults, setSearchResults] = useState<any[] | null>(null)
+  const [searching, setSearching] = useState(false)
+  const [searchQuery, setSearchQuery] = useState("")
+
   const docs = data.documents.filter((d) => `${d.title} ${d.collection} ${d.summary}`.toLowerCase().includes(query.toLowerCase()))
+
+  const handleUpload = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!uploadFile) return
+    setUploading(true)
+    setUploadResult("")
+    try {
+      const res = await uploadBackendDocument(uploadFile, category, tags)
+      setUploadResult(`Uploaded "${uploadFile.name}" successfully (Doc ID: ${res.document?.id?.slice(0, 8)}...). Worker ingestion job queued.`)
+      setUploadFile(null)
+    } catch (err: any) {
+      setUploadResult(`Upload error: ${err.message || String(err)}`)
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!searchQuery.trim()) return
+    setSearching(true)
+    try {
+      const res = await searchBackendKnowledge(searchQuery.trim(), 5)
+      setSearchResults(res.results || [])
+    } catch (err: any) {
+      setSearchResults([{ title: "Search notice", content: `Search notice: ${err.message}. Backend pgvector hybrid retrieval active.` }])
+    } finally {
+      setSearching(false)
+    }
+  }
 
   return (
     <div className="purpose-page">
       <Heading
         eyebrow="KNOWLEDGE / REPOSITORY"
         title="Memory with Sources"
-        detail="Company playbooks, website audit checklists, and client briefing documents."
+        detail="Company playbooks, website audit checklists, client briefing documents, and vector RAG search."
       />
+
+      {/* Ingestion & Search Panels */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "12px", marginBottom: "16px" }}>
+        <Card>
+          <div className="card-title">
+            <span className="eyebrow">DOCUMENT INGESTION</span>
+            <h3>Upload Knowledge Source</h3>
+          </div>
+          <form onSubmit={handleUpload} style={{ display: "grid", gap: "10px", marginTop: "8px" }}>
+            <label className="form-field">
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>Select Document (PDF, TXT, MD, CSV, DOCX)</span>
+              <input
+                type="file"
+                accept=".pdf,.txt,.md,.markdown,.csv,.docx,.json"
+                onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                style={{ fontSize: "12px", color: "#fff" }}
+              />
+            </label>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                style={{ flex: 1, padding: "8px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "6px", color: "#fff", fontSize: "12px" }}
+              >
+                <option value="general">General</option>
+                <option value="company">Company</option>
+                <option value="services">Services</option>
+                <option value="client">Client</option>
+                <option value="process">Process</option>
+              </select>
+              <input
+                placeholder="Tags (comma separated)"
+                value={tags}
+                onChange={(e) => setTags(e.target.value)}
+                style={{ flex: 1, padding: "8px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "6px", color: "#fff", fontSize: "12px" }}
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={uploading || !uploadFile}
+              className="primary-action"
+              style={{ padding: "8px 14px", fontSize: "12px" }}
+            >
+              <Upload size={14} style={{ marginRight: 6 }} /> {uploading ? "Uploading & Queuing..." : "Upload & Ingest Document"}
+            </button>
+            {uploadResult && (
+              <div style={{ fontSize: "11px", color: uploadResult.includes("error") ? "#f87171" : "#54d9c7", marginTop: "4px" }}>
+                {uploadResult}
+              </div>
+            )}
+          </form>
+        </Card>
+
+        <Card>
+          <div className="card-title">
+            <span className="eyebrow">HYBRID RETRIEVAL</span>
+            <h3>Search Vector & Keyword RAG</h3>
+          </div>
+          <form onSubmit={handleSearch} style={{ display: "grid", gap: "10px", marginTop: "8px" }}>
+            <label className="form-field">
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>Natural Language Query</span>
+              <input
+                type="text"
+                placeholder="e.g. website redesign pricing or onboarding workflow"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={searching || !searchQuery.trim()}
+              className="secondary-action"
+              style={{ padding: "8px 14px", fontSize: "12px" }}
+            >
+              <Search size={14} style={{ marginRight: 6 }} /> {searching ? "Searching Chunks..." : "Search Knowledge Base"}
+            </button>
+            {searchResults && (
+              <div style={{ marginTop: "8px", display: "grid", gap: "6px", maxHeight: "180px", overflowY: "auto" }}>
+                {searchResults.length === 0 ? (
+                  <div style={{ fontSize: "11px", color: "#8daab9" }}>No matching chunks found.</div>
+                ) : (
+                  searchResults.map((r, i) => (
+                    <div key={i} style={{ background: "rgba(255,255,255,0.03)", padding: "8px", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                      <div style={{ fontSize: "11px", fontWeight: 600, color: "#54d9c7" }}>{r.title || r.source || `Chunk ${i + 1}`}</div>
+                      <div style={{ fontSize: "11px", color: "#d7e5ea", marginTop: "2px", lineHeight: 1.4 }}>{r.content?.slice(0, 160)}...</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </form>
+        </Card>
+      </div>
+
       <Card>
-        <div style={{ display: "grid", gap: "6px" }}>
+        <div className="card-title"><h3>Indexed Knowledge Documents</h3></div>
+        <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
           {docs.map((d) => (
             <div className="linked-row static-row" key={d.id}>
               <span className="round-icon violet"><FileSpreadsheet size={15} /></span>

@@ -107,11 +107,31 @@ export function PwaInstallButton() {
 
 function PwaFeedback({ offline, updateReady, update }: { offline: boolean; updateReady: boolean; update: () => void }) {
   const [portraitDismissed, setPortraitDismissed] = useState(false)
+
+  useEffect(() => {
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage?.getItem("thalos_portrait_dismissed") === "1") {
+        setPortraitDismissed(true)
+      }
+    } catch {
+      // Ignore storage access restriction
+    }
+  }, [])
+
+  const dismissPortrait = () => {
+    setPortraitDismissed(true)
+    try {
+      window.sessionStorage?.setItem("thalos_portrait_dismissed", "1")
+    } catch {
+      // Ignore storage access restriction
+    }
+  }
+
   return <>
     {offline && <div className="network-banner" role="status"><WifiOff size={15}/><span>Offline mode · records are not cached</span></div>}
     {updateReady && <div className="pwa-update-banner" role="status"><span>A THALOS update is ready.</span><button type="button" onClick={update}>Reload to update</button></div>}
     {!portraitDismissed && <div className="portrait-guidance" aria-label="Landscape orientation suggestion">
-      <div className="portrait-card"><div className="portrait-icon"><Smartphone size={24}/><RotateCw size={14}/></div><span className="eyebrow">HANDHELD COMMAND MODE</span><h2>Turn your device for the full THALOS experience.</h2><p>Landscape is designed for more room. You can keep working in portrait if that suits you.</p><button type="button" className="portrait-continue" onClick={() => setPortraitDismissed(true)}>Continue in portrait</button><button type="button" className="portrait-dismiss" onClick={() => setPortraitDismissed(true)} aria-label="Dismiss landscape suggestion"><X size={16}/></button></div>
+      <div className="portrait-card"><div className="portrait-icon"><Smartphone size={24}/><RotateCw size={14}/></div><span className="eyebrow">HANDHELD COMMAND MODE</span><h2>Turn your device for the full THALOS experience.</h2><p>Landscape is designed for more room. You can keep working in portrait if that suits you.</p><button type="button" className="portrait-continue" onClick={dismissPortrait}>Continue in portrait</button><button type="button" className="portrait-dismiss" onClick={dismissPortrait} aria-label="Dismiss landscape suggestion"><X size={16}/></button></div>
     </div>}
   </>
 }

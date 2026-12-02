@@ -13,6 +13,8 @@ export async function execute(inputs: Record<string, unknown>): Promise<{ output
   const phone = inputs.phone as string;
   const content = inputs.content as string;
   const lead_id = inputs.lead_id as string | undefined;
+  const outreach_message_id = inputs.outreach_message_id as string | undefined;
+  const attachment_id = inputs.attachment_id as string | undefined;
   const context = (inputs.context as string | undefined) ?? '';
 
   if (!phone?.trim()) throw new Error('phone is required');
@@ -30,14 +32,33 @@ export async function execute(inputs: Record<string, unknown>): Promise<{ output
 
   const supabase = getSupabase();
 
+  // If linked to a composed outreach message, transition it to approved (never auto-sent)
+  if (outreach_message_id) {
+    try {
+      await supabase
+        .from('outreach_messages')
+        .update({ status: 'approved', wa_link: waLink })
+        .eq('id', outreach_message_id);
+    } catch {
+      // Non-fatal in minimal test mocks
+    }
+  }
+
   // Log to lead activities if lead_id provided
   if (lead_id) {
     await supabase.from('lead_activities').insert({
       lead_id,
       activity: 'whatsapp_link_generated',
-      description: `WhatsApp message prepared for dispatch`,
+      description: `WhatsApp message approved and click-to-chat link prepared for manual dispatch`,
       agent: (inputs.agent_id as string | undefined) ?? 'hunter',
-      metadata: { phone, wa_link: waLink, content_length: content.length, context },
+      metadata: {
+        phone,
+        wa_link: waLink,
+        content_length: content.length,
+        context,
+        outreach_message_id: outreach_message_id ?? null,
+        attachment_id: attachment_id ?? null,
+      },
     });
   }
 

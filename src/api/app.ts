@@ -1,10 +1,11 @@
 import 'express-async-errors';
 import express, { type Express } from 'express';
 import cookieParser from 'cookie-parser';
+import fs from 'fs';
 import helmet from 'helmet';
 import cors from 'cors';
 import path from 'path';
-import { config } from '../lib/config.js';
+import { config, isSupabaseConfigured } from '../lib/config.js';
 import { validateVaultConfig } from '../lib/vault.js';
 import { apiLimiter } from './middleware/rateLimit.js';
 import { requireAuth } from './middleware/auth.js';
@@ -15,6 +16,8 @@ import { getSupabase } from '../lib/supabase.js';
 // Routes
 import authRoutes from './routes/auth.js';
 import leadsRoutes from './routes/leads.js';
+import outreachRoutes from './routes/outreach.js';
+import followUpsRoutes from './routes/followUps.js';
 import clientsRoutes from './routes/clients.js';
 import financeRoutes from './routes/finance.js';
 import knowledgeRoutes from './routes/knowledge.js';
@@ -22,6 +25,8 @@ import integrationsRoutes from './routes/integrations.js';
 import approvalsRoutes from './routes/approvals.js';
 import intelligenceRoutes from './routes/intelligence.js';
 import systemRoutes from './routes/system.js';
+import tasksRoutes from './routes/tasks.js';
+import projectsRoutes from './routes/projects.js';
 
 export function createApp(): Express {
   const app = express();
@@ -61,7 +66,7 @@ export function createApp(): Express {
     },
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-correlation-id', 'x-request-id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-correlation-id', 'x-request-id', 'x-workspace-id'],
   }));
 
   // ── Body parsing with limits ────────────────────────────────
@@ -71,7 +76,7 @@ export function createApp(): Express {
 
   // ── Public routes & UI preview ──────────────────────────────
   const publicDir = path.resolve(process.cwd(), 'public');
-  app.use(express.static(publicDir, { extensions: ['html'] }));
+  app.use(express.static(publicDir, { extensions: ['html'], redirect: false }));
   app.get('/', (_req, res) => res.sendFile(path.join(publicDir, 'index.html')));
 
   // ── Unauthenticated health & readiness checks ───────────────
@@ -103,9 +108,8 @@ export function createApp(): Express {
 
     // Check 2: Database connectivity
     try {
-      const isPlaceholder = config.supabase.url.includes('placeholder') || config.supabase.serviceRoleKey.includes('placeholder');
-      if (isPlaceholder) {
-        checks.database = 'skipped (development placeholder)';
+      if (!isSupabaseConfigured()) {
+        checks.database = 'skipped (not configured)';
       } else {
         const supabase = getSupabase();
         const timeoutPromise = new Promise<{ error: Error }>((_, reject) =>
@@ -146,12 +150,68 @@ export function createApp(): Express {
   // ── Protected routes ────────────────────────────────────────
   app.use('/api/intelligence', requireAuth, intelligenceRoutes);
   app.use('/api/leads', requireAuth, leadsRoutes);
+  app.use('/api/outreach', requireAuth, outreachRoutes);
+  app.use('/api/follow-ups', requireAuth, followUpsRoutes);
   app.use('/api/clients', requireAuth, clientsRoutes);
   app.use('/api/finance', requireAuth, financeRoutes);
   app.use('/api/knowledge', requireAuth, knowledgeRoutes);
   app.use('/api/integrations', requireAuth, integrationsRoutes);
   app.use('/api/approvals', requireAuth, approvalsRoutes);
   app.use('/api/system', requireAuth, systemRoutes);
+  app.use('/api/tasks', requireAuth, tasksRoutes);
+  app.use('/api/projects', requireAuth, projectsRoutes);
+
+  // ── Direct PWA / Next.js route fallback (preserves 404s for unknown paths and /api/*) ──
+  const knownFrontendPrefixes = [
+    'my-day',
+    'revenue',
+    'finance',
+    'execution-and-settings',
+    'workspace',
+    'crm',
+    'outreach',
+    'approvals',
+    'integrations',
+    'knowledge',
+    'settings',
+  ];
+
+  app.get('*', (req, res, next) => {
+    if (
+      req.path.startsWith('/api/') ||
+      req.path === '/api' ||
+      req.path.startsWith('/health') ||
+      req.path === '/ready'
+    ) {
+      next();
+      return;
+    }
+    const cleanRel = req.path.replace(/^\/+|\/+$/g, '');
+    const firstSegment = cleanRel.split('/')[0]?.toLowerCase() ?? '';
+    const isKnownRoute = knownFrontendPrefixes.includes(firstSegment);
+
+    const exactCandidates = [
+      cleanRel ? path.join(publicDir, `${cleanRel}.html`) : '',
+      cleanRel ? path.join(publicDir, cleanRel, 'index.html') : '',
+    ].filter(Boolean);
+
+    for (const candidate of exactCandidates) {
+      if (fs.existsSync(candidate)) {
+        res.sendFile(candidate);
+        return;
+      }
+    }
+
+    if (isKnownRoute) {
+      const fallbackIndex = path.join(publicDir, 'index.html');
+      if (fs.existsSync(fallbackIndex)) {
+        res.sendFile(fallbackIndex);
+        return;
+      }
+    }
+
+    next();
+  });
 
   // ── 404 and error handlers ──────────────────────────────────
   app.use(notFound);

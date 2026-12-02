@@ -5,11 +5,10 @@
  * Results are explicitly distinguishable from verified facts.
  */
 
-import { getSupabase } from '../../lib/supabase.js';
-import { decryptCredential } from '../../lib/vault.js';
 import { logger } from '../../lib/logger.js';
 import { config } from '../../lib/config.js';
 import { sanitizeExternalText } from '../../lib/externalContentGuard.js';
+import { resolveProviderCredentialInfo } from '../../integrations/connectionTester.js';
 
 import * as safeFetchModule from '../../lib/safeFetch.js';
 
@@ -89,23 +88,11 @@ async function searchSearXNG(query: string): Promise<SearchResult[]> {
 }
 
 async function searchTavily(query: string): Promise<SearchResult[]> {
-  let apiKey = (config.integrations as Record<string, any>)?.tavily?.apiKey;
+  const cred = await resolveProviderCredentialInfo('tavily');
+  const apiKey = cred.key;
 
-  if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {
-    const supabase = getSupabase();
-    const { data: integration } = await supabase
-      .from('integrations')
-      .select('metadata, status')
-      .eq('integration_id', 'tavily')
-      .single();
-
-    if (!integration || !['configured','operational'].includes(integration.status)) {
-      throw new Error('Tavily not configured. Set Tavily API key in settings.json or Integrations.');
-    }
-
-    const enc = (integration.metadata as Record<string, string>)?._enc;
-    if (!enc) throw new Error('Tavily credential not found');
-    apiKey = decryptCredential(enc);
+  if (!apiKey) {
+    throw new Error('Tavily not configured. Set Tavily API key in server environment or Integrations.');
   }
 
   const resp = await safeFetchModule.safeFetch('https://api.tavily.com/search', {

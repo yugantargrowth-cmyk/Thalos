@@ -11,8 +11,10 @@ export const LEAD_STAGES = [
   'researching',
   'outreach_drafted',
   'contacted',
+  'interested',
   'follow_up',
   'qualified',
+  'demo_scheduled',
   'proposal_sent',
   'negotiating',
   'won',
@@ -22,20 +24,37 @@ export const LEAD_STAGES = [
 
 export type LeadStage = typeof LEAD_STAGES[number];
 
+export const LEAD_PRIORITIES = ['low', 'medium', 'high', 'urgent'] as const;
+export type LeadPriority = typeof LEAD_PRIORITIES[number];
+
 export interface LeadEntity {
   id: string;
   name: string;
   contact_name?: string | null;
   phone: string;
+  whatsapp_number?: string | null;
   email?: string | null;
   industry?: string | null;
   location?: string | null;
+  website?: string | null;
   stage: LeadStage;
+  priority?: LeadPriority;
   source?: string | null;
   estimated_value?: number | null;
   follow_up_date?: string | null;
+  next_action?: string | null;
+  assigned_agent?: string | null;
+  score?: number | null;
+  tier?: 'A' | 'B' | 'C' | 'D' | null;
+  triage_reasons?: string[];
+  tags?: string[];
   notes?: string | null;
-  verified_claims?: string[];
+  verified_claims?: string[] | Record<string, unknown>;
+  last_contacted_at?: string | null;
+  last_outreach_status?: string | null;
+  last_response_status?: string | null;
+  owner_id?: string;
+  workspace_id?: string;
   created_at: string;
   updated_at: string;
 }

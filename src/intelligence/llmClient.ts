@@ -16,7 +16,7 @@ import Groq from 'groq-sdk';
 import { getSupabase } from '../lib/supabase.js';
 import { decryptCredential } from '../lib/vault.js';
 import { logger } from '../lib/logger.js';
-import { config } from '../lib/config.js';
+import { config, getEncryptedVaultSecret, isPlaceholderProviderKey } from '../lib/config.js';
 
 export interface ToolDefinition {
   type: 'function';
@@ -108,28 +108,53 @@ export interface ProviderCapability {
   fallbackModel?: string;
 }
 
-/** Retrieve and decrypt a provider API key from settings or the integration store */
+const PROVIDER_ENV_KEYS: Record<string, string> = {
+  groq: 'GROQ_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  cloudflare: 'CLOUDFLARE_API_KEY',
+};
+
+/** Retrieve and decrypt a provider API key from encrypted DB integrations, server vault, or env */
 async function getProviderKey(integrationId: string): Promise<string> {
-  const settingsKey = (config.integrations as Record<string, any>)?.[integrationId]?.apiKey;
-  if (settingsKey && typeof settingsKey === 'string' && settingsKey.trim()) {
+  try {
+    const supabase = getSupabase();
+    const { data } = await supabase
+      .from('integrations')
+      .select('metadata, status')
+      .eq('integration_id', integrationId)
+      .single();
+
+    if (data && ['configured', 'connected', 'tested', 'operational'].includes(data.status)) {
+      const enc = (data.metadata as Record<string, string>)?._enc;
+      if (enc) {
+        const dec = decryptCredential(enc);
+        if (dec && !isPlaceholderProviderKey(dec)) {
+          return dec;
+        }
+      }
+    }
+  } catch {
+    // Fall through to encrypted server vault, env, or in-memory override
+  }
+
+  const vaultKey = getEncryptedVaultSecret(integrationId);
+  if (vaultKey && vaultKey.trim() && !isPlaceholderProviderKey(vaultKey)) {
+    return vaultKey.trim();
+  }
+
+  const envName = PROVIDER_ENV_KEYS[integrationId];
+  const envKey = envName ? process.env[envName]?.trim() : '';
+  if (envKey && !isPlaceholderProviderKey(envKey)) {
+    return envKey;
+  }
+
+  const settingsKey = (config.integrations as Record<string, { apiKey?: string }>)?.[integrationId]?.apiKey;
+  if (settingsKey && typeof settingsKey === 'string' && settingsKey.trim() && !isPlaceholderProviderKey(settingsKey)) {
     return settingsKey.trim();
   }
 
-  const supabase = getSupabase();
-  const { data } = await supabase
-    .from('integrations')
-    .select('metadata, status')
-    .eq('integration_id', integrationId)
-    .single();
-
-  if (!data || !['configured', 'connected', 'tested', 'operational'].includes(data.status)) {
-    throw new Error(`Integration '${integrationId}' is not configured in settings.json or database`);
-  }
-
-  const enc = (data.metadata as Record<string, string>)?._enc;
-  if (!enc) throw new Error(`No credential found for integration '${integrationId}'`);
-
-  return decryptCredential(enc);
+  throw new Error(`Integration '${integrationId}' is not configured in server environment or encrypted vault`);
 }
 
 /** Discover configured LLM providers and their capabilities (L09-AC-01) */
@@ -257,7 +282,7 @@ async function callGemini(messages: LLMMessage[], options: LLMOptions): Promise<
   const timeoutMs = options.timeout_ms ?? 30000;
   const settingsModel = (config.integrations as Record<string, any>)?.gemini?.primaryModel;
   const model = options.model ?? settingsModel ?? 'gemini-2.5-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   // Format contents for Gemini
   const contents = messages
@@ -308,7 +333,7 @@ async function callGemini(messages: LLMMessage[], options: LLMOptions): Promise<
     const { default: nodeFetch } = await import('node-fetch');
     const resp = await nodeFetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify(body),
       signal: controller.signal as any,
     });
@@ -548,12 +573,12 @@ export async function generateEmbedding(text: string): Promise<{ embedding: numb
   try {
     const key = await getProviderKey('gemini');
     const model = 'text-embedding-004';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent?key=${key}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent`;
     const { default: nodeFetch } = await import('node-fetch');
 
     const resp = await nodeFetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({ model: `models/${model}`, content: { parts: [{ text }] } }),
     });
 

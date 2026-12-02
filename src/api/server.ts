@@ -4,6 +4,7 @@ import { config, validateConfig } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
 import { validateVaultConfig } from '../lib/vault.js';
 import { createApp } from './app.js';
+import { defaultWorker } from '../worker/worker.js';
 
 let activeServer: Server | null = null;
 let isShuttingDown = false;
@@ -19,9 +20,21 @@ export async function startServer(port: number = config.port): Promise<Server> {
 
   return new Promise((resolve, reject) => {
     try {
-      const server = app.listen(port, () => {
-        logger.info(`THALOS API running on port ${port} [${config.nodeEnv}]`);
+      const server = app.listen(port, '0.0.0.0', async () => {
+        logger.info(`THALOS API running on 0.0.0.0:${port} [${config.nodeEnv}]`);
         activeServer = server;
+
+        if (config.worker.embedded && !defaultWorker.getStatus().running) {
+          try {
+            await defaultWorker.start({ healthPort: 0 });
+            logger.info('Embedded THALOS background worker started cleanly');
+          } catch (workerErr) {
+            logger.error('Embedded worker failed to start', {
+              error: workerErr instanceof Error ? workerErr.message : String(workerErr),
+            });
+          }
+        }
+
         resolve(server);
       });
 
@@ -41,6 +54,16 @@ export async function stopServer(): Promise<void> {
   isShuttingDown = true;
 
   logger.info('Graceful server shutdown initiated');
+
+  if (config.worker.embedded && defaultWorker.getStatus().running) {
+    try {
+      await defaultWorker.stop();
+    } catch (workerErr) {
+      logger.warn('Embedded worker stop error during server shutdown', {
+        error: workerErr instanceof Error ? workerErr.message : String(workerErr),
+      });
+    }
+  }
 
   return new Promise((resolve, reject) => {
     // Force close after 10 seconds if connections refuse to drain

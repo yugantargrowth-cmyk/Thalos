@@ -12,13 +12,78 @@
 
 import 'dotenv/config';
 import http, { type Server as HttpServer } from 'http';
+import cron, { type ScheduledTask } from 'node-cron';
 import { v4 as uuidv4 } from 'uuid';
 import { getSupabase } from '../lib/supabase.js';
-import { config, validateConfig } from '../lib/config.js';
+import { audit } from '../lib/audit.js';
+import { config, isSupabaseConfigured, validateConfig } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
 import { processIngestionJob } from '../persistence/ingestionQueue.js';
 import { validateVaultConfig } from '../lib/vault.js';
 import { getQueueMetrics } from './queueMetrics.js';
+
+export const ALLOWED_SCHEDULED_JOBS = [
+  'scan_follow_ups',
+  'mark_overdue_invoices',
+  'monitor_pipeline',
+  'expire_approvals',
+] as const;
+
+export type ScheduledJobType = (typeof ALLOWED_SCHEDULED_JOBS)[number];
+
+export interface WorkerScheduleEntry {
+  job_type: ScheduledJobType;
+  cron_expression: string;
+  description: string;
+  enabled: boolean;
+  last_run_at: string | null;
+  last_status: 'idle' | 'running' | 'completed' | 'failed';
+  last_error: string | null;
+  total_runs: number;
+}
+
+const DEFAULT_WORKER_SCHEDULES: WorkerScheduleEntry[] = [
+  {
+    job_type: 'scan_follow_ups',
+    cron_expression: '*/15 * * * *',
+    description: 'Scan pending follow-ups past due date and mark them overdue',
+    enabled: true,
+    last_run_at: null,
+    last_status: 'idle',
+    last_error: null,
+    total_runs: 0,
+  },
+  {
+    job_type: 'mark_overdue_invoices',
+    cron_expression: '0 * * * *',
+    description: 'Mark unpaid invoices past due date as overdue',
+    enabled: true,
+    last_run_at: null,
+    last_status: 'idle',
+    last_error: null,
+    total_runs: 0,
+  },
+  {
+    job_type: 'monitor_pipeline',
+    cron_expression: '0 */4 * * *',
+    description: 'Detect stale pipeline leads needing founder follow-up',
+    enabled: true,
+    last_run_at: null,
+    last_status: 'idle',
+    last_error: null,
+    total_runs: 0,
+  },
+  {
+    job_type: 'expire_approvals',
+    cron_expression: '*/10 * * * *',
+    description: 'Expire stale pending approval queue items past expires_at',
+    enabled: true,
+    last_run_at: null,
+    last_status: 'idle',
+    last_error: null,
+    total_runs: 0,
+  },
+];
 
 export type JobStatus = 'queued' | 'claimed' | 'running' | 'completed' | 'failed' | 'cancelled' | 'dead_letter';
 
@@ -185,6 +250,11 @@ export class WorkerService {
   private healthServer: HttpServer | null = null;
   private loopPromise: Promise<void> | null = null;
   private startTime: number = Date.now();
+  private cronTasks: Map<string, ScheduledTask> = new Map();
+  private runningScheduledJobs: Set<string> = new Set();
+  private scheduleState: Map<ScheduledJobType, WorkerScheduleEntry> = new Map(
+    DEFAULT_WORKER_SCHEDULES.map((s) => [s.job_type, { ...s }])
+  );
 
   private readonly jobHandlers: Record<string, JobHandler> = {
     ingest_document: processIngestionJob,
@@ -260,9 +330,8 @@ export class WorkerService {
         }
 
         try {
-          const isPlaceholder = config.supabase.url.includes('placeholder') || config.supabase.serviceRoleKey.includes('placeholder');
-          if (isPlaceholder) {
-            checks.database = 'skipped (development placeholder)';
+          if (!isSupabaseConfigured()) {
+            checks.database = 'skipped (not configured)';
           } else {
             const supabase = getSupabase();
             const { error } = await supabase.from('jobs').select('id', { head: true, count: 'exact' });
@@ -294,8 +363,8 @@ export class WorkerService {
     });
 
     return new Promise((resolve, reject) => {
-      server.listen(port, () => {
-        logger.info(`Worker health endpoint listening on port ${port}`);
+      server.listen(port, '0.0.0.0', () => {
+        logger.info(`Worker health endpoint listening on 0.0.0.0:${port}`);
         this.healthServer = server;
         resolve(server);
       });
@@ -583,14 +652,194 @@ export class WorkerService {
       max_concurrency: config.worker.maxConcurrency,
     });
 
-    if (options?.healthPort !== undefined || config.workerPort) {
-      const port = options?.healthPort ?? config.workerPort;
-      await this.startHealthServer(port);
+    const healthPort = options?.healthPort !== undefined ? options.healthPort : config.workerPort;
+    if (healthPort > 0) {
+      await this.startHealthServer(healthPort);
     }
 
     if (!options?.skipLoop) {
+      await this.syncAndStartCronSchedules();
       this.loopPromise = this.runLoop();
     }
+  }
+
+  public getSchedules(): WorkerScheduleEntry[] {
+    return Array.from(this.scheduleState.values()).map((s) => ({ ...s }));
+  }
+
+  private async syncAndStartCronSchedules(): Promise<void> {
+    // Hydrate persisted schedule states if migration 011 worker_schedules exists
+    try {
+      const supabase = getSupabase();
+      const { data } = await supabase.from('worker_schedules').select('*');
+      if (Array.isArray(data)) {
+        for (const row of data) {
+          const jt = row.job_type as ScheduledJobType;
+          const existing = this.scheduleState.get(jt);
+          if (existing) {
+            existing.cron_expression = row.cron_expression || existing.cron_expression;
+            existing.enabled = typeof row.enabled === 'boolean' ? row.enabled : existing.enabled;
+            existing.last_run_at = row.last_run_at ?? existing.last_run_at;
+            existing.last_status = row.last_status ?? existing.last_status;
+            existing.last_error = row.last_error ?? existing.last_error;
+            existing.total_runs = Number(row.total_runs ?? existing.total_runs);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal if DB or worker_schedules table is not yet applied
+    }
+
+    this.stopCronSchedules();
+    for (const sched of this.scheduleState.values()) {
+      if (sched.enabled && cron.validate(sched.cron_expression)) {
+        const task = cron.schedule(sched.cron_expression, () => {
+          void this.triggerScheduledJob(sched.job_type, 'cron_scheduler').catch((err) => {
+            logger.warn('Scheduled job run failed', { job_type: sched.job_type, error: String(err) });
+          });
+        });
+        this.cronTasks.set(sched.job_type, task);
+      }
+    }
+    logger.info('Worker cron schedules initialized', {
+      scheduled: Array.from(this.cronTasks.keys()),
+    });
+  }
+
+  private stopCronSchedules(): void {
+    for (const task of this.cronTasks.values()) {
+      try {
+        task.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+    this.cronTasks.clear();
+  }
+
+  public async triggerScheduledJob(
+    jobType: string,
+    actor = 'founder'
+  ): Promise<{ executed: boolean; skipped?: boolean; reason?: string; schedule: WorkerScheduleEntry }> {
+    if (!ALLOWED_SCHEDULED_JOBS.includes(jobType as ScheduledJobType)) {
+      throw new Error(`Unsupported scheduled job '${jobType}'. Allowed: ${ALLOWED_SCHEDULED_JOBS.join(', ')}`);
+    }
+
+    const typed = jobType as ScheduledJobType;
+    const entry = this.scheduleState.get(typed)!;
+
+    if (this.runningScheduledJobs.has(typed)) {
+      return { executed: false, skipped: true, reason: 'Job is already running', schedule: { ...entry } };
+    }
+
+    const handler = this.jobHandlers[typed];
+    if (!handler) {
+      throw new Error(`No handler registered for scheduled job '${typed}'`);
+    }
+
+    this.runningScheduledJobs.add(typed);
+    entry.last_status = 'running';
+    const ranAt = new Date().toISOString();
+
+    try {
+      await handler({});
+      entry.last_run_at = ranAt;
+      entry.last_status = 'completed';
+      entry.last_error = null;
+      entry.total_runs += 1;
+
+      try {
+        const supabase = getSupabase();
+        await supabase.from('worker_schedules').update({
+          last_run_at: entry.last_run_at,
+          last_status: entry.last_status,
+          last_error: null,
+          total_runs: entry.total_runs,
+          updated_at: new Date().toISOString(),
+        }).eq('job_type', typed);
+      } catch {
+        // Non-fatal if migration 011 isn't applied yet
+      }
+
+      await audit({
+        event_type: 'worker.scheduled_job_executed',
+        actor,
+        description: `Scheduled worker job '${typed}' completed cleanly`,
+        metadata: { job_type: typed, total_runs: entry.total_runs },
+      });
+
+      return { executed: true, schedule: { ...entry } };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      entry.last_run_at = ranAt;
+      entry.last_status = 'failed';
+      entry.last_error = msg.slice(0, 300);
+
+      try {
+        const supabase = getSupabase();
+        await supabase.from('worker_schedules').update({
+          last_run_at: entry.last_run_at,
+          last_status: 'failed',
+          last_error: entry.last_error,
+          updated_at: new Date().toISOString(),
+        }).eq('job_type', typed);
+      } catch {
+        // Non-fatal
+      }
+
+      throw err;
+    } finally {
+      this.runningScheduledJobs.delete(typed);
+    }
+  }
+
+  public async setScheduledJobEnabled(
+    jobType: string,
+    enabled: boolean,
+    actor = 'founder'
+  ): Promise<WorkerScheduleEntry> {
+    if (!ALLOWED_SCHEDULED_JOBS.includes(jobType as ScheduledJobType)) {
+      throw new Error(`Unsupported scheduled job '${jobType}'. Allowed: ${ALLOWED_SCHEDULED_JOBS.join(', ')}`);
+    }
+    const typed = jobType as ScheduledJobType;
+    const entry = this.scheduleState.get(typed)!;
+    entry.enabled = enabled;
+
+    const existingTask = this.cronTasks.get(typed);
+    if (existingTask) {
+      existingTask.stop();
+      this.cronTasks.delete(typed);
+    }
+    if (enabled && this.running && cron.validate(entry.cron_expression)) {
+      const task = cron.schedule(entry.cron_expression, () => {
+        void this.triggerScheduledJob(typed, 'cron_scheduler').catch(() => {});
+      });
+      this.cronTasks.set(typed, task);
+    }
+
+    try {
+      const supabase = getSupabase();
+      await supabase.from('worker_schedules').update({
+        enabled,
+        updated_at: new Date().toISOString(),
+      }).eq('job_type', typed);
+    } catch {
+      // Non-fatal
+    }
+
+    await audit({
+      event_type: enabled ? 'worker.schedule_resumed' : 'worker.schedule_paused',
+      actor,
+      description: `Scheduled job '${typed}' ${enabled ? 'resumed' : 'paused'}`,
+      metadata: { job_type: typed, enabled },
+    });
+
+    return { ...entry };
+  }
+
+  public async restart(options?: { healthPort?: number; skipLoop?: boolean }): Promise<void> {
+    await this.stop();
+    await this.start(options);
   }
 
   private async runLoop(): Promise<void> {
@@ -618,6 +867,7 @@ export class WorkerService {
 
   public async stop(drainTimeoutMs: number = 10000): Promise<void> {
     this.shutdownRequested = true;
+    this.stopCronSchedules();
     logger.info(`Worker ${this.workerId} shutdown requested`, { active_jobs: this.activeJobs.size });
 
     // Wait for in-flight jobs if running (up to drainTimeoutMs)
@@ -670,7 +920,11 @@ if (isDirectRun) {
   process.on('SIGTERM', () => void handleSignal('SIGTERM'));
   process.on('SIGINT', () => void handleSignal('SIGINT'));
 
-  startWorker().catch((err) => {
+  const workerHealthPort = process.env.WORKER_PORT
+    ? parseInt(process.env.WORKER_PORT, 10)
+    : (process.env.RAILWAY_ENVIRONMENT && process.env.PORT ? parseInt(process.env.PORT, 10) : config.workerPort);
+
+  startWorker(Number.isNaN(workerHealthPort) ? config.workerPort : workerHealthPort).catch((err) => {
     logger.error('Worker fatal error', { err });
     process.exit(1);
   });
