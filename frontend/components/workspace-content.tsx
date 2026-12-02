@@ -829,7 +829,7 @@ function OperationsPage({ data, onOperation }: { data: DemoState; onOperation: P
               <span>
                 <b>{s.job_type}</b>
                 <small>
-                  Cron: {s.cron_expression} · {s.enabled ? "Enabled" : "Paused"} · Last: {s.last_status || "idle"}
+                  Schedule: {s.cron_expression || (s.interval_seconds ? `Every ${s.interval_seconds}s` : "Cron")} · {s.enabled ? "Enabled" : "Paused"} · Last: {s.last_status || "idle"}
                   {s.last_run_at ? ` (${new Date(s.last_run_at).toLocaleTimeString()})` : ""}
                 </small>
               </span>
@@ -980,22 +980,31 @@ function RevenueWorkspace(
       transactionRef: activeInvoice.number,
     })
 
-    const handleVerifyUtr = () => {
+    const handleVerifyUtr = async () => {
       const check = validateUpiReference(utrInput)
       if (!check.valid) {
         setUtrNotice(`Error: ${check.error}`)
         return
       }
 
-      if (onUpdateInvoice) {
-        onUpdateInvoice(activeInvoice.id, {
-          advanceReceived: true,
-          utrReference: check.normalized,
-          utrVerifiedAt: new Date().toISOString(),
-          status: "Advance Verified",
-        })
+      if (!/^[0-9a-f-]{36}$/i.test(activeInvoice.id)) {
+        setUtrNotice("Error: Select a persisted backend invoice before verifying a bank UTR.")
+        return
       }
-      setUtrNotice(`✓ Verified & Recorded: UTR ${check.normalized}. Advance payment unlocked!`)
+
+      if (onUpdateInvoice) {
+        try {
+          await onUpdateInvoice(activeInvoice.id, {
+            advanceReceived: true,
+            utrReference: check.normalized,
+            utrVerifiedAt: new Date().toISOString(),
+            status: "Advance Verified",
+          })
+          setUtrNotice(`✓ Verified & Recorded: UTR ${check.normalized}. Advance payment unlocked!`)
+        } catch (err: any) {
+          setUtrNotice(`Error: ${err?.message || "Failed to verify UTR on backend"}`)
+        }
+      }
     }
 
     return (
@@ -1236,6 +1245,88 @@ function DigitalPage(
             ))}
           </Card>
         </div>
+      </div>
+    )
+  }
+
+  if (workspace === "Client details") {
+    const clientProjects = data.projects.filter((p) => p.clientId === client.id)
+    return (
+      <div className="purpose-page">
+        <Heading
+          eyebrow="DIGITAL WORLD / CLIENT DETAILS"
+          title={client.name}
+          detail={`${client.industry} · Health: ${client.health}`}
+          action={
+            <button className="secondary-action" onClick={() => onNavigate("Digital World", "Clients")}>
+              All clients
+            </button>
+          }
+        />
+        <Card>
+          <div className="detail-box">
+            <span className="eyebrow">CLIENT RECORD · {client.id}</span>
+            <h3>{client.name}</h3>
+            <div className="detail-meta">
+              <span>Industry: {client.industry}</span>
+              <span>Health: {client.health}</span>
+              {client.phone && <span>Phone: {client.phone}</span>}
+              {client.email && <span>Email: {client.email}</span>}
+            </div>
+          </div>
+          <div style={{ marginTop: "12px", display: "grid", gap: "6px" }}>
+            <span className="eyebrow">LINKED PROJECTS ({clientProjects.length})</span>
+            {clientProjects.map((p) => (
+              <button className="linked-row" key={p.id} onClick={() => { setSelected(p.id); onNavigate("Digital World", "Project details") }}>
+                <span className="round-icon cyan">◈</span>
+                <span><b>{p.name}</b><small>{p.milestone} · due {p.due}</small></span>
+                <span className="row-status">{p.status}</span>
+                <ArrowRight size={14} />
+              </button>
+            ))}
+            {clientProjects.length === 0 && <Empty text="No delivery projects linked to this client yet." />}
+          </div>
+        </Card>
+      </div>
+    )
+  }
+
+  if (workspace === "Project details") {
+    const projectTasks = data.tasks.filter((t) => t.projectId === project.id)
+    return (
+      <div className="purpose-page">
+        <Heading
+          eyebrow="DIGITAL WORLD / PROJECT DETAILS"
+          title={project.name}
+          detail={`${clientNameFor(data, project.clientId)} · Status: ${project.status}`}
+          action={
+            <button className="secondary-action" onClick={() => onNavigate("Digital World", "Projects")}>
+              All projects
+            </button>
+          }
+        />
+        <Card>
+          <div className="detail-box">
+            <span className="eyebrow">PROJECT RECORD · {project.id}</span>
+            <h3>{project.name}</h3>
+            <div className="detail-meta">
+              <span>Client: {clientNameFor(data, project.clientId)}</span>
+              <span>Milestone: {project.milestone}</span>
+              <span>Due: {project.due}</span>
+              <span>Status: {project.status}</span>
+            </div>
+          </div>
+          <div style={{ marginTop: "12px", display: "grid", gap: "6px" }}>
+            <span className="eyebrow">PROJECT TASKS ({projectTasks.length})</span>
+            {projectTasks.map((t) => (
+              <div className="linked-row static-row" key={t.id}>
+                <span><b>{t.title}</b><small>{t.assignee} · due {t.due}</small></span>
+                <span className="row-status">{t.status}</span>
+              </div>
+            ))}
+            {projectTasks.length === 0 && <Empty text="No tasks linked to this project yet." />}
+          </div>
+        </Card>
       </div>
     )
   }
@@ -1969,7 +2060,7 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
 }
 
 function KnowledgePage(props: Props & { query: string; setQuery: (s: string) => void; selected: string | null; setSelected: (s: string | null) => void }) {
-  const { data, workspace, query, setQuery, selected, setSelected, onNavigate } = props
+  const { data, workspace, query, setQuery, selected, setSelected, onNavigate, onDispatchStateAction } = props
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [category, setCategory] = useState("general")
   const [tags, setTags] = useState("")
@@ -1990,6 +2081,26 @@ function KnowledgePage(props: Props & { query: string; setQuery: (s: string) => 
       const res = await uploadBackendDocument(uploadFile, category, tags)
       setUploadResult(`Uploaded "${uploadFile.name}" successfully (Doc ID: ${res.document?.id?.slice(0, 8)}...). Worker ingestion job queued.`)
       setUploadFile(null)
+      try {
+        const docsRes = await fetchBackendDocuments()
+        if (Array.isArray(docsRes?.documents) && onDispatchStateAction) {
+          onDispatchStateAction({
+            type: "merge-backend-data",
+            updates: {
+              documents: docsRes.documents.map((d: any) => ({
+                id: d.id,
+                title: d.title || d.original_filename || "Knowledge Document",
+                collection: d.category || "general",
+                source: `${d.original_filename || d.file_format || "file"} · ${d.status || "pending"}`,
+                updated: d.updated_at ? new Date(d.updated_at).toLocaleDateString() : "Recent",
+                summary: Array.isArray(d.tags) && d.tags.length > 0 ? `Tags: ${d.tags.join(", ")}` : `Status: ${d.status || "pending"}`,
+              })),
+            },
+          })
+        }
+      } catch {
+        // Non-fatal refresh error
+      }
     } catch (err: any) {
       setUploadResult(`Upload error: ${err.message || String(err)}`)
     } finally {

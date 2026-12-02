@@ -144,7 +144,7 @@ export class AttachmentService {
     const storageClient = (supabase as unknown as { storage?: { from: (bucket: string) => any } }).storage;
     const canTrySupabaseStorage = isSupabaseConfigured() && typeof storageClient?.from === 'function';
 
-    let storageProvider: 'supabase_storage' | 'local_disk' = 'local_disk';
+    let storageProvider: 'supabase' | 'local' = 'local';
     let storageBucket: string | null = null;
     let relativeStoragePath = objectPath;
     let localDiskPath: string | null = null;
@@ -158,7 +158,7 @@ export class AttachmentService {
         });
 
       if (!uploadErr) {
-        storageProvider = 'supabase_storage';
+        storageProvider = 'supabase';
         storageBucket = OUTREACH_ATTACHMENTS_BUCKET;
       } else if (config.isProd()) {
         throw new Error(
@@ -171,7 +171,7 @@ export class AttachmentService {
       }
     }
 
-    if (storageProvider === 'local_disk') {
+    if (storageProvider === 'local') {
       localDiskPath = resolveSafeAttachmentPath(workspaceId, storedFilename);
       fs.mkdirSync(path.dirname(localDiskPath), { recursive: true });
       fs.writeFileSync(localDiskPath, params.buffer);
@@ -215,7 +215,7 @@ export class AttachmentService {
       if (localDiskPath) {
         try { fs.unlinkSync(localDiskPath); } catch {}
       }
-      if (storageProvider === 'supabase_storage' && canTrySupabaseStorage) {
+      if (storageProvider === 'supabase' && canTrySupabaseStorage) {
         try { await storageClient!.from(OUTREACH_ATTACHMENTS_BUCKET).remove([objectPath]); } catch {}
       }
       throw new Error(`saveAttachment failed: ${error?.message || 'database insert error'}`);
@@ -235,7 +235,7 @@ export class AttachmentService {
       },
     });
 
-    const signedUrl = storageProvider === 'supabase_storage'
+    const signedUrl = storageProvider === 'supabase'
       ? await this.createSignedAttachmentUrl(storageClient!, storageBucket!, relativeStoragePath)
       : undefined;
 
@@ -274,7 +274,7 @@ export class AttachmentService {
     if (typeof storageClient?.from === 'function') {
       return Promise.all(
         rows.map(async (row) => {
-          if (row.storage_provider === 'supabase_storage' && row.storage_path) {
+          if ((row.storage_provider === 'supabase' || row.storage_provider === 'supabase_storage') && row.storage_path) {
             const signedUrl = await this.createSignedAttachmentUrl(
               storageClient,
               String(row.storage_bucket || OUTREACH_ATTACHMENTS_BUCKET),
@@ -312,7 +312,7 @@ export class AttachmentService {
     const storageClient = (supabase as unknown as { storage?: { from: (bucket: string) => any } }).storage;
 
     if (
-      (attachment.storage_provider === 'supabase_storage' || attachment.storage_bucket) &&
+      (attachment.storage_provider === 'supabase' || attachment.storage_provider === 'supabase_storage' || attachment.storage_bucket) &&
       typeof storageClient?.from === 'function' &&
       attachment.storage_path
     ) {
@@ -346,7 +346,7 @@ export class AttachmentService {
 
     const storageClient = (supabase as unknown as { storage?: { from: (bucket: string) => any } }).storage;
     if (
-      (attachment.storage_provider === 'supabase_storage' || attachment.storage_bucket) &&
+      (attachment.storage_provider === 'supabase' || attachment.storage_provider === 'supabase_storage' || attachment.storage_bucket) &&
       typeof storageClient?.from === 'function' &&
       attachment.storage_path
     ) {

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { body, param, query, validationResult } from 'express-validator';
 import crypto from 'crypto';
+import { hashApprovalPayload } from '../../lib/hash.js';
 import { getSupabase } from '../../lib/supabase.js';
 import { audit } from '../../lib/audit.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -85,9 +86,10 @@ router.post(
       throw new AppError(410, 'Approval has expired — re-request the action');
     }
 
-    // Verify payload integrity
-    const currentHash = hashPayload(approval.payload);
-    if (currentHash !== approval.payload_hash) {
+    // Verify payload integrity (supports canonical JSONB key-order-independent hash and legacy key-order hash)
+    const currentCanonicalHash = hashApprovalPayload(approval.payload);
+    const legacyHash = crypto.createHash('sha256').update(JSON.stringify(approval.payload)).digest('hex');
+    if (currentCanonicalHash !== approval.payload_hash && legacyHash !== approval.payload_hash) {
       throw new AppError(409, 'Approval payload has been tampered with — cannot approve');
     }
 
@@ -191,9 +193,5 @@ router.post(
     res.json({ approval_id: req.params.id, status: 'rejected' });
   }
 );
-
-function hashPayload(payload: unknown): string {
-  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-}
 
 export default router;

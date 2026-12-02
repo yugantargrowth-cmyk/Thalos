@@ -29,10 +29,13 @@ Laptop / Mobile PWA (Browser)
 
 ## 2. Step 1 — Apply Database Migrations in Supabase First
 
-Before starting cloud services, manually run the unapplied migrations in your Supabase SQL Editor for project **`bsrwfaltzhrqyjatojgc`** following [database/migrations/new/README.md](file:///D:/thalos-backend-v2/database/migrations/new/README.md).
-- Confirm all migrations `001` through `009` are already applied, then execute:
+Before starting cloud services, manually run the migrations in your Supabase SQL Editor for project **`bsrwfaltzhrqyjatojgc`** following [database/migrations/new/README.md](file:///D:/thalos-backend-v2/database/migrations/new/README.md):
+- If migrating from an existing v1 schema (`approvals`, `chat_messages`, `leads`, `clients`, `audit_log`), run `000_preflight_inspect.sql` and `000_v1_to_v2_reconcile.sql` first, then `001`–`005`, `007`–`009`.
+- Then execute:
   1. `database/migrations/new/010_operational_schema_fixes.sql`
   2. `database/migrations/new/011_storage_and_worker_schedule.sql`
+  3. `match_document_chunks(...)` RPC from `006_vector_index.sql` (lines 16–54)
+  4. Optional `database/migrations/new/012_restore_v1_archive_data.sql` if v1 rows were archived.
 
 > Migration `011` also provisions the private Supabase Storage bucket **`outreach-attachments`** so outreach flyers and PDFs are stored durably outside Railway containers.
 
@@ -101,7 +104,7 @@ Create one Railway project connected to this repository with **two services** (r
 
 Preserve your Vercel deployment of `/frontend` as the frontend/PWA host:
 
-- **Framework Preset:** Next.js (`frontend` root directory, static `output: 'export'`)
+- **Framework Preset:** Next.js (**Root Directory:** `frontend`, static `output: 'export'`) — *Important: check Vercel Project Settings → General → Root Directory is set to `frontend` (local `.vercel/repo.json` may show `.`).*
 - **Required Environment Variable on Vercel:**
   - `NEXT_PUBLIC_API_BASE_URL` = `https://<your-railway-api-public-domain>` *(no trailing slash)*
 - **Routing Behavior:**

@@ -724,7 +724,8 @@ export class CrmService {
   async createTask(input: CreateTaskInput, actor = 'system'): Promise<TaskEntity> {
     if (!input.title || !input.title.trim()) throw new Error('Missing required input: title');
 
-    const priority = input.priority ?? 'medium';
+    const rawPriority = input.priority ?? 'medium';
+    const priority = rawPriority === 'urgent' ? 'critical' : rawPriority;
     if (!VALID_TASK_PRIORITIES.includes(priority)) {
       throw new Error(`Invalid priority: ${priority}. Valid: ${VALID_TASK_PRIORITIES.join(', ')}`);
     }
@@ -769,6 +770,9 @@ export class CrmService {
 
     if (allowed.status && !VALID_TASK_STATUSES.includes(allowed.status as string)) {
       throw new Error(`Invalid status: ${allowed.status}`);
+    }
+    if (allowed.priority === 'urgent') {
+      allowed.priority = 'critical';
     }
     if (allowed.priority && !VALID_TASK_PRIORITIES.includes(allowed.priority as string)) {
       throw new Error(`Invalid priority: ${allowed.priority}`);

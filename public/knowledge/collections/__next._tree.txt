@@ -1,4 +1,4 @@
 :HL["/_next/static/chunks/1l8cvd-nmzd9d.css","style"]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":{"n":"segments","t":"c","k":"knowledge/collections","s":[]},"h":96,"c":"$Q2"}]]
-0:{"b":"ehlOIHV3GSy6_i3TKMsg6","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"CN8zd3qp8h34qsFC6tkN1","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

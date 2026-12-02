@@ -165,6 +165,8 @@ export function createApp(): Express {
   const knownFrontendPrefixes = [
     'my-day',
     'revenue',
+    'digital-world',
+    'ai-team',
     'finance',
     'execution-and-settings',
     'workspace',

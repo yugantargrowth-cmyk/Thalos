@@ -71,6 +71,17 @@ async function syncToolReadinessForIntegration(integrationId: string, ready: boo
         unavailable_reason: ready ? null : `Requires ${integrationId} integration configuration`,
       })
       .eq('integration_id', integrationId);
+
+    // web_search uses SearXNG primary or Tavily fallback, even though 002 seeds integration_id='searxng'
+    if (integrationId === 'tavily' && ready) {
+      await supabase
+        .from('tools')
+        .update({
+          status: 'available',
+          unavailable_reason: null,
+        })
+        .eq('tool_id', 'web_search');
+    }
   } catch {
     // Non-fatal if DB or tools table unavailable
   }
