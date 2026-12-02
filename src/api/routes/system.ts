@@ -6,7 +6,8 @@ import { config } from '../../lib/config.js';
 import { executeWorkflow } from '../../execution/workflowRuntime.js';
 import { agentService } from '../../intelligence/agentService.js';
 import { getQueueMetrics } from '../../worker/queueMetrics.js';
-import { defaultWorker } from '../../worker/worker.js';
+import { ALLOWED_SCHEDULED_JOBS, defaultWorker } from '../../worker/worker.js';
+import { audit } from '../../lib/audit.js';
 
 const router = Router();
 
@@ -16,11 +17,75 @@ router.get('/queue', async (_req: Request, res: Response): Promise<void> => {
   res.json({ queue: metrics });
 });
 
+// ── Worker Inspection & Controlled Automation Operations ──────
+router.get('/workers', async (_req: Request, res: Response): Promise<void> => {
+  const worker = defaultWorker.getStatus();
+  const schedules = defaultWorker.getSchedules();
+  const queue = await getQueueMetrics(defaultWorker);
+  res.json({ worker, schedules, queue });
+});
+
+router.post('/workers/control', async (req: Request, res: Response): Promise<void> => {
+  const { action, job_type } = (req.body ?? {}) as { action?: string; job_type?: string };
+  const actor = req.auth?.sub ?? 'founder';
+
+  const ALLOWED_ACTIONS = ['status', 'start', 'stop', 'restart', 'trigger_job', 'pause_job', 'resume_job'];
+  if (!action || !ALLOWED_ACTIONS.includes(action)) {
+    res.status(400).json({
+      error: `Invalid worker control action. Allowed: ${ALLOWED_ACTIONS.join(', ')}`,
+    });
+    return;
+  }
+
+  if (['trigger_job', 'pause_job', 'resume_job'].includes(action)) {
+    if (!job_type || !ALLOWED_SCHEDULED_JOBS.includes(job_type as (typeof ALLOWED_SCHEDULED_JOBS)[number])) {
+      res.status(400).json({
+        error: `Invalid or missing job_type. Approved scheduled jobs: ${ALLOWED_SCHEDULED_JOBS.join(', ')}`,
+      });
+      return;
+    }
+  }
+
+  let jobResult: unknown = null;
+  if (action === 'start') {
+    if (!defaultWorker.getStatus().running) {
+      await defaultWorker.start({ healthPort: 0 });
+    }
+  } else if (action === 'stop') {
+    if (defaultWorker.getStatus().running) {
+      await defaultWorker.stop();
+    }
+  } else if (action === 'restart') {
+    await defaultWorker.restart({ healthPort: 0 });
+  } else if (action === 'trigger_job' && job_type) {
+    jobResult = await defaultWorker.triggerScheduledJob(job_type, actor);
+  } else if (action === 'pause_job' && job_type) {
+    jobResult = await defaultWorker.setScheduledJobEnabled(job_type, false, actor);
+  } else if (action === 'resume_job' && job_type) {
+    jobResult = await defaultWorker.setScheduledJobEnabled(job_type, true, actor);
+  }
+
+  await audit({
+    event_type: 'worker.control',
+    actor,
+    description: `Worker control action '${action}'${job_type ? ` on job '${job_type}'` : ''} executed by ${actor}`,
+    metadata: { action, job_type: job_type ?? null },
+  });
+
+  res.json({
+    ok: true,
+    action,
+    ...(jobResult ? { result: jobResult } : {}),
+    worker: defaultWorker.getStatus(),
+    schedules: defaultWorker.getSchedules(),
+  });
+});
+
 router.post('/queue/retry-dead-letter', async (_req: Request, res: Response): Promise<void> => {
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('jobs')
-    .update({ status: 'queued', attempts: 0, dead_letter_at: null, dead_letter_reason: null })
+    .update({ status: 'queued', attempt: 0, dead_letter_at: null, dead_letter_reason: null })
     .eq('status', 'dead_letter')
     .select();
   if (error) throw new AppError(500, 'Failed to retry dead letter jobs', error.message);
@@ -307,16 +372,43 @@ router.get('/logs', async (req: Request, res: Response): Promise<void> => {
 
 // ── Backup Status (S08-AC-09) ────────────────────────────────
 router.get('/backup', async (_req: Request, res: Response): Promise<void> => {
+  const { isSupabaseConfigured } = await import('../../lib/config.js');
+  if (!isSupabaseConfigured()) {
+    res.json({
+      status: 'unconfigured',
+      provider: 'supabase_postgres',
+      strategy: 'continuous_wal_archiving_and_daily_snapshots',
+      point_in_time_recovery_enabled: false,
+      retention_days: 30,
+      recovery_point_objective_minutes: 5,
+      recovery_time_objective_minutes: 30,
+      automated_verification: 'not_verified',
+      note: 'Supabase credentials are not configured yet; connect project bsrwfaltzhrqyjatojgc first.',
+      timestamp: new Date().toISOString(),
+    });
+    return;
+  }
+
+  let dbReachable = false;
+  try {
+    const supabase = getSupabase();
+    const { error } = await supabase.from('audit_log').select('id', { head: true, count: 'exact' });
+    dbReachable = !error;
+  } catch {
+    dbReachable = false;
+  }
+
   res.json({
-    status: 'healthy',
+    status: dbReachable ? 'healthy' : 'degraded',
     provider: 'supabase_postgres',
     strategy: 'continuous_wal_archiving_and_daily_snapshots',
-    point_in_time_recovery_enabled: true,
+    point_in_time_recovery_enabled: dbReachable,
     retention_days: 30,
     recovery_point_objective_minutes: 5,
     recovery_time_objective_minutes: 30,
-    last_verified_snapshot_at: new Date(Date.now() - 3600000 * 4).toISOString(),
-    automated_verification: 'passed',
+    last_verified_snapshot_at: null,
+    automated_verification: dbReachable ? 'managed_by_supabase_dashboard' : 'unreachable',
+    note: 'Snapshot verification history is managed in Supabase Dashboard -> Database -> Backups.',
     timestamp: new Date().toISOString(),
   });
 });

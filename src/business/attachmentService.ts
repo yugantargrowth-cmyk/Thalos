@@ -10,6 +10,10 @@ import path from 'path';
 import crypto from 'crypto';
 import { getSupabase } from '../lib/supabase.js';
 import { audit } from '../lib/audit.js';
+import { config, isSupabaseConfigured } from '../lib/config.js';
+import { logger } from '../lib/logger.js';
+
+export const OUTREACH_ATTACHMENTS_BUCKET = 'outreach-attachments';
 
 export const ALLOWED_ATTACHMENT_MIMES = [
   'image/jpeg',
@@ -132,34 +136,88 @@ export class AttachmentService {
 
     const ext = MIME_EXTENSION_MAP[params.mimeType] || 'bin';
     const storedFilename = `${crypto.randomUUID()}.${ext}`;
-    const safePath = resolveSafeAttachmentPath(workspaceId, storedFilename);
-    fs.mkdirSync(path.dirname(safePath), { recursive: true });
-    fs.writeFileSync(safePath, params.buffer);
-
-    const relativeStoragePath = path.relative(STORAGE_ROOT, safePath).replace(/\\/g, '/');
+    const safeWorkspace = workspaceId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'default';
+    const objectPath = `${safeWorkspace}/${storedFilename}`;
     const sanitizedName = sanitizeFilename(params.originalFilename);
     const category = params.category ?? (params.mimeType === 'application/pdf' ? 'document' : 'flyer');
 
-    const { data, error } = await supabase
+    const storageClient = (supabase as unknown as { storage?: { from: (bucket: string) => any } }).storage;
+    const canTrySupabaseStorage = isSupabaseConfigured() && typeof storageClient?.from === 'function';
+
+    let storageProvider: 'supabase_storage' | 'local_disk' = 'local_disk';
+    let storageBucket: string | null = null;
+    let relativeStoragePath = objectPath;
+    let localDiskPath: string | null = null;
+
+    if (canTrySupabaseStorage) {
+      const { error: uploadErr } = await storageClient!
+        .from(OUTREACH_ATTACHMENTS_BUCKET)
+        .upload(objectPath, params.buffer, {
+          contentType: params.mimeType,
+          upsert: false,
+        });
+
+      if (!uploadErr) {
+        storageProvider = 'supabase_storage';
+        storageBucket = OUTREACH_ATTACHMENTS_BUCKET;
+      } else if (config.isProd()) {
+        throw new Error(
+          `Durable attachment upload to Supabase Storage failed (${uploadErr.message}). Ensure migration 011 created bucket "${OUTREACH_ATTACHMENTS_BUCKET}".`
+        );
+      } else {
+        logger.warn('Supabase Storage upload failed in non-production mode; falling back to local disk', {
+          error: uploadErr.message,
+        });
+      }
+    }
+
+    if (storageProvider === 'local_disk') {
+      localDiskPath = resolveSafeAttachmentPath(workspaceId, storedFilename);
+      fs.mkdirSync(path.dirname(localDiskPath), { recursive: true });
+      fs.writeFileSync(localDiskPath, params.buffer);
+      relativeStoragePath = path.relative(STORAGE_ROOT, localDiskPath).replace(/\\/g, '/');
+    }
+
+    const baseInsert = {
+      owner_id: ownerId,
+      workspace_id: workspaceId,
+      filename: storedFilename,
+      original_filename: sanitizedName,
+      mime_type: params.mimeType,
+      file_size_bytes: params.buffer.length,
+      checksum_sha256: checksum,
+      storage_path: relativeStoragePath,
+      storage_provider: storageProvider,
+      storage_bucket: storageBucket,
+      category,
+      uploaded_by: actor,
+    };
+
+    let { data, error } = await supabase
       .from('outreach_attachments')
-      .insert({
-        owner_id: ownerId,
-        workspace_id: workspaceId,
-        filename: storedFilename,
-        original_filename: sanitizedName,
-        mime_type: params.mimeType,
-        file_size_bytes: params.buffer.length,
-        checksum_sha256: checksum,
-        storage_path: relativeStoragePath,
-        category,
-        uploaded_by: actor,
-      })
+      .insert(baseInsert)
       .select()
       .single();
 
+    // Compatibility fallback if migration 011 storage_provider/storage_bucket columns are not yet applied in DB
+    if (error && (error.message?.includes('storage_provider') || error.message?.includes('storage_bucket'))) {
+      const { storage_provider: _sp, storage_bucket: _sb, ...legacyInsert } = baseInsert;
+      const retry = await supabase
+        .from('outreach_attachments')
+        .insert(legacyInsert)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
     if (error || !data) {
-      // Clean up orphan file if DB insert fails
-      try { fs.unlinkSync(safePath); } catch {}
+      if (localDiskPath) {
+        try { fs.unlinkSync(localDiskPath); } catch {}
+      }
+      if (storageProvider === 'supabase_storage' && canTrySupabaseStorage) {
+        try { await storageClient!.from(OUTREACH_ATTACHMENTS_BUCKET).remove([objectPath]); } catch {}
+      }
       throw new Error(`saveAttachment failed: ${error?.message || 'database insert error'}`);
     }
 
@@ -169,10 +227,35 @@ export class AttachmentService {
       entity_id: data.id,
       actor,
       description: `Uploaded outreach attachment ${sanitizedName} (${params.mimeType}, ${params.buffer.length} bytes)`,
-      metadata: { checksum_sha256: checksum, category, workspace_id: workspaceId },
+      metadata: {
+        checksum_sha256: checksum,
+        category,
+        workspace_id: workspaceId,
+        storage_provider: storageProvider,
+      },
     });
 
-    return data as Record<string, unknown>;
+    const signedUrl = storageProvider === 'supabase_storage'
+      ? await this.createSignedAttachmentUrl(storageClient!, storageBucket!, relativeStoragePath)
+      : undefined;
+
+    return {
+      ...(data as Record<string, unknown>),
+      ...(signedUrl ? { signed_url: signedUrl } : {}),
+    };
+  }
+
+  private async createSignedAttachmentUrl(
+    storageClient: { from: (bucket: string) => any },
+    bucket: string,
+    objectPath: string
+  ): Promise<string | undefined> {
+    try {
+      const res = await storageClient.from(bucket).createSignedUrl(objectPath, 3600);
+      return res?.data?.signedUrl;
+    } catch {
+      return undefined;
+    }
   }
 
   async listAttachments(workspaceId = 'default'): Promise<Array<Record<string, unknown>>> {
@@ -185,7 +268,26 @@ export class AttachmentService {
       .limit(100);
 
     if (error) throw new Error(`listAttachments failed: ${error.message}`);
-    return (data ?? []) as Array<Record<string, unknown>>;
+    const rows = (data ?? []) as Array<Record<string, unknown>>;
+    const storageClient = (supabase as unknown as { storage?: { from: (bucket: string) => any } }).storage;
+
+    if (typeof storageClient?.from === 'function') {
+      return Promise.all(
+        rows.map(async (row) => {
+          if (row.storage_provider === 'supabase_storage' && row.storage_path) {
+            const signedUrl = await this.createSignedAttachmentUrl(
+              storageClient,
+              String(row.storage_bucket || OUTREACH_ATTACHMENTS_BUCKET),
+              String(row.storage_path)
+            );
+            return signedUrl ? { ...row, signed_url: signedUrl } : row;
+          }
+          return row;
+        })
+      );
+    }
+
+    return rows;
   }
 
   async getAttachment(attachmentId: string, workspaceId = 'default'): Promise<Record<string, unknown>> {
@@ -206,6 +308,24 @@ export class AttachmentService {
     buffer: Buffer;
   }> {
     const attachment = await this.getAttachment(attachmentId, workspaceId);
+    const supabase = getSupabase();
+    const storageClient = (supabase as unknown as { storage?: { from: (bucket: string) => any } }).storage;
+
+    if (
+      (attachment.storage_provider === 'supabase_storage' || attachment.storage_bucket) &&
+      typeof storageClient?.from === 'function' &&
+      attachment.storage_path
+    ) {
+      const bucket = String(attachment.storage_bucket || OUTREACH_ATTACHMENTS_BUCKET);
+      const { data: blob, error } = await storageClient.from(bucket).download(String(attachment.storage_path));
+      if (!error && blob) {
+        const buffer = Buffer.isBuffer(blob)
+          ? blob
+          : Buffer.from(await blob.arrayBuffer());
+        return { attachment, buffer };
+      }
+    }
+
     const fullPath = resolveSafeAttachmentPath(workspaceId, String(attachment.filename));
     if (!fs.existsSync(fullPath)) {
       throw new Error('Attachment file missing from storage');
@@ -223,6 +343,20 @@ export class AttachmentService {
       .eq('id', attachmentId)
       .eq('workspace_id', workspaceId);
     if (error) throw new Error(`deleteAttachment failed: ${error.message}`);
+
+    const storageClient = (supabase as unknown as { storage?: { from: (bucket: string) => any } }).storage;
+    if (
+      (attachment.storage_provider === 'supabase_storage' || attachment.storage_bucket) &&
+      typeof storageClient?.from === 'function' &&
+      attachment.storage_path
+    ) {
+      try {
+        const bucket = String(attachment.storage_bucket || OUTREACH_ATTACHMENTS_BUCKET);
+        await storageClient.from(bucket).remove([String(attachment.storage_path)]);
+      } catch {
+        // Non-fatal storage cleanup
+      }
+    }
 
     try {
       const fullPath = resolveSafeAttachmentPath(workspaceId, String(attachment.filename));

@@ -9,6 +9,7 @@
 import crypto from 'crypto';
 import { getSupabase } from '../lib/supabase.js';
 import { audit } from '../lib/audit.js';
+import { logger } from '../lib/logger.js';
 import { crmService, normalisePhone } from './crmService.js';
 
 export const SUPPORTED_TEMPLATE_VARIABLES = [
@@ -444,11 +445,14 @@ export class OutreachService {
     };
     const payloadHash = crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 
-    const { data: approval } = await supabase
+    const { data: approval, error: approvalErr } = await supabase
       .from('approval_queue')
       .insert({
         agent: 'hunter',
         action: `Approve ${String(msg.channel).toUpperCase()} outreach to ${lead.name}`,
+        target_name: lead.name,
+        target_entity_type: 'lead',
+        target_entity_id: lead.id,
         reason: `Outreach message prepared${msg.attachment_id ? ' with flyer attachment' : ''} for ${lead.name}`,
         payload,
         payload_hash: payloadHash,
@@ -458,6 +462,14 @@ export class OutreachService {
       })
       .select('id')
       .single();
+
+    if (approvalErr) {
+      logger.error('Failed to insert outreach approval request', {
+        lead_id: lead.id,
+        outreach_message_id: msg.id,
+        error: approvalErr.message,
+      });
+    }
 
     if (approval?.id) {
       await audit({

@@ -68,6 +68,7 @@ import {
   createOutreachCampaign,
   createOutreachTemplate,
   executeBackendLeadImport,
+  fetchBackendLeads,
   markOutreachContactedApi,
   openOutreachWhatsAppApi,
   previewBackendLeadImport,
@@ -76,14 +77,38 @@ import {
   uploadOutreachAttachment,
 } from "@/lib/api"
 
+function mapBackendLeadToUiLead(l: any, fallbackSource = "Import"): Lead {
+  return {
+    id: l.id,
+    company: l.name,
+    contact: l.contact_name || "Business Owner",
+    phone: l.phone,
+    whatsappNumber: l.whatsapp_number || l.phone,
+    email: l.email || "",
+    website: l.website || "",
+    city: l.location || "Ahmedabad",
+    category: l.industry || "General Commercial",
+    source: l.source || fallbackSource,
+    stage: stageBackendToDisplay(l.stage || "new"),
+    priority: l.priority || "medium",
+    value: Number(l.estimated_value || 15000),
+    tier: l.tier || "B",
+    fitScore: l.score || 60,
+    triageReasons: l.triage_reasons || [],
+    tags: l.tags || [],
+    notes: l.notes || "",
+    created: l.created_at || new Date().toISOString(),
+  }
+}
+
 export type RevenueWorkspaceProps = {
   workspace: string
   data: DemoState
   selectedRecord: string | null
   onSelectRecord: (id: string | null) => void
   onNavigate: (env: Environment, workspace: string) => void
-  onImportLeads?: (leads: any[]) => void
-  onCreateLead?: (lead: any) => void
+  onImportLeads?: (leads: any[]) => Promise<void> | void
+  onCreateLead?: (lead: any) => Promise<any> | void
   onUpdateLead?: (id: string, updates: any) => void
   onDeleteLead?: (id: string) => void
   onBulkUpdateLeads?: (ids: string[], updates: { stage?: string; priority?: string; addTags?: string[] }) => void
@@ -321,152 +346,75 @@ export function LeadCrmWorkspace(props: RevenueWorkspaceProps) {
     setImportBusy(true)
     try {
       const isExcel = Boolean(importFile && /\.(xlsx|xls)$/i.test(importFilename))
+      const res = await executeBackendLeadImport(
+        isExcel && importFile
+          ? {
+              file: importFile,
+              column_mapping: columnMapping,
+              duplicate_policy: duplicatePolicy,
+            }
+          : {
+              filename: importFilename,
+              raw_text: csvRawText,
+              column_mapping: columnMapping,
+              duplicate_policy: duplicatePolicy,
+            }
+      )
 
-      if (isExcel && importFile) {
-        const res = await executeBackendLeadImport({
-          file: importFile,
-          column_mapping: columnMapping,
-          duplicate_policy: duplicatePolicy,
-        })
-        const imported = (res.execution?.imported_leads || []).map((l: any) => ({
-          id: l.id,
-          company: l.name,
-          contact: l.contact_name || "Business Owner",
-          phone: l.phone,
-          whatsappNumber: l.whatsapp_number || l.phone,
-          email: l.email || "",
-          website: l.website || "",
-          city: l.location || "Ahmedabad",
-          category: l.industry || "General Commercial",
-          source: l.source || "Excel Import",
-          stage: stageBackendToDisplay(l.stage || "new"),
-          priority: l.priority || "medium",
-          value: Number(l.estimated_value || 15000),
-          tier: l.tier || "B",
-          fitScore: l.score || 60,
-          triageReasons: l.triage_reasons || [],
-          tags: l.tags || [],
-          notes: l.notes || "",
-          created: l.created_at || new Date().toISOString(),
-        }))
-        if (imported.length > 0 && onImportLeads) {
-          onImportLeads(imported)
-        }
-        onDispatchStateAction?.({
-          type: "record-import-history",
-          entry: {
-            id: res.execution?.import_id || newUuid(),
-            filename: importFilename,
-            fileFormat: importFilename.toLowerCase().endsWith(".xls") ? "xls" : "xlsx",
-            totalRows: res.execution?.total_rows ?? totalImportRows,
-            importedCount: res.results?.imported ?? imported.length,
-            duplicateCount: res.results?.skipped ?? 0,
-            invalidCount: res.results?.invalid ?? 0,
-            status: res.execution?.status || "completed",
-            createdAt: new Date().toISOString(),
-          },
-        })
-        setFeedback({
-          type: "ok",
-          text: `Import complete (${importFilename}): ${res.results?.imported ?? imported.length} imported, ${res.results?.skipped ?? 0} duplicate(s), ${res.results?.invalid ?? 0} invalid.`,
-        })
-        setImportOpen(false)
-        return
-      }
+      const fallbackSource = isExcel ? "Excel Import" : "CSV Import"
+      const imported: Lead[] = (res.execution?.imported_leads || []).map((l: any) =>
+        mapBackendLeadToUiLead(l, fallbackSource)
+      )
 
-      if (!dedupeReport) return
-
-      const candidateRows: ParsedCsvLead[] =
-        duplicatePolicy === "create_anyway"
-          ? [...dedupeReport.newLeads, ...dedupeReport.duplicates.map((d) => d.lead)]
-          : dedupeReport.newLeads
-
-      const formatted: Lead[] = candidateRows.map((l, idx) => ({
-        id: `lead-import-${Date.now()}-${idx}`,
-        company: l.company,
-        contact: l.contact,
-        phone: l.phone,
-        whatsappNumber: l.whatsappNumber || l.phone,
-        email: l.email,
-        website: l.website,
-        city: l.city,
-        category: l.category,
-        source: l.source || "CSV Import",
-        stage: stageBackendToDisplay(l.stage || "New"),
-        priority: l.priority || "medium",
-        value: l.value,
-        tier: l.tier,
-        fitScore: l.fitScore,
-        triageReasons: l.triageReasons,
-        tags: l.tags || [],
-        notes: l.notes,
-        campaignId: "campaign-import",
-        created: new Date().toISOString(),
-      }))
-
-      if (duplicatePolicy === "update_existing") {
-        dedupeReport.duplicates.forEach((d) => {
-          const match = data.leads.find(
-            (ex) =>
-              (ex.phone && cleanIndianPhone(ex.phone) === cleanIndianPhone(d.lead.phone)) ||
-              ex.company.toLowerCase() === d.lead.company.toLowerCase()
-          )
-          if (match && props.onUpdateLead) {
-            props.onUpdateLead(match.id, {
-              contact: d.lead.contact || match.contact,
-              email: d.lead.email || match.email,
-              website: d.lead.website || match.website,
-              city: d.lead.city || match.city,
-              category: d.lead.category || match.category,
-              notes: d.lead.notes || match.notes,
-            })
+      if (duplicatePolicy === "update_existing" && (res.results?.updated ?? 0) > 0) {
+        try {
+          const fresh = await fetchBackendLeads({ limit: 500 })
+          if (Array.isArray(fresh?.leads)) {
+            onImportLeads?.(fresh.leads.map((l: any) => mapBackendLeadToUiLead(l, fallbackSource)))
           }
-        })
+        } catch {
+          if (imported.length > 0) onImportLeads?.(imported)
+        }
+      } else if (imported.length > 0 && onImportLeads) {
+        onImportLeads(imported)
       }
-
-      if (formatted.length > 0 && onImportLeads) {
-        onImportLeads(formatted)
-      }
-
-      // Also persist batch audit to backend if authenticated
-      executeBackendLeadImport({
-        filename: importFilename,
-        raw_text: csvRawText,
-        column_mapping: columnMapping,
-        duplicate_policy: duplicatePolicy,
-      }).catch(() => {})
 
       onDispatchStateAction?.({
         type: "record-import-history",
         entry: {
-          id: newUuid(),
+          id: res.execution?.import_id || newUuid(),
           filename: importFilename,
-          fileFormat: importFilename.toLowerCase().endsWith(".tsv") ? "tsv" : "csv",
-          totalRows: totalImportRows,
-          importedCount: formatted.length,
-          duplicateCount: dedupeReport.duplicates.length,
-          invalidCount: dedupeReport.invalidRows.length,
-          status: dedupeReport.invalidRows.length > 0 ? "partial" : "completed",
+          fileFormat: importFilename.toLowerCase().endsWith(".xls")
+            ? "xls"
+            : importFilename.toLowerCase().endsWith(".xlsx")
+              ? "xlsx"
+              : importFilename.toLowerCase().endsWith(".tsv")
+                ? "tsv"
+                : "csv",
+          totalRows: res.execution?.total_rows ?? totalImportRows,
+          importedCount: res.results?.imported ?? imported.length,
+          duplicateCount: res.results?.skipped ?? 0,
+          invalidCount: res.results?.invalid ?? 0,
+          status: res.execution?.status || "completed",
           createdAt: new Date().toISOString(),
         },
       })
-
       setFeedback({
         type: "ok",
-        text: `Imported ${formatted.length} lead(s) from ${importFilename}. ${dedupeReport.duplicates.length} duplicate(s) handled (${duplicatePolicy}), ${dedupeReport.invalidRows.length} invalid row(s).`,
+        text: `Import complete (${importFilename}): ${res.results?.imported ?? imported.length} imported${res.results?.updated ? `, ${res.results.updated} updated` : ""}, ${res.results?.skipped ?? 0} duplicate(s), ${res.results?.invalid ?? 0} invalid.`,
       })
       setImportOpen(false)
       setCsvRawText("")
       setImportFile(null)
       setDedupeReport(null)
     } catch (err: any) {
-      setImportError(err.message || "Import failed")
+      setImportError(err.message || "Import failed — verify backend connection and login session.")
     } finally {
       setImportBusy(false)
     }
   }
 
-  const handleAddManualLead = (e: React.FormEvent) => {
+  const handleAddManualLead = async (e: React.FormEvent) => {
     e.preventDefault()
     setNewLeadError("")
 
@@ -526,23 +474,27 @@ export function LeadCrmWorkspace(props: RevenueWorkspaceProps) {
       created: new Date().toISOString(),
     }
 
-    onCreateLead?.(newLead)
-    setAddLeadOpen(false)
-    setFeedback({ type: "ok", text: `Added lead "${company}" to THALOS CRM.` })
-    setNewLeadForm({
-      company: "",
-      contact: "",
-      phone: "",
-      whatsappNumber: "",
-      email: "",
-      website: "",
-      city: "Ahmedabad",
-      category: "Clinic / Healthcare",
-      priority: "medium",
-      value: 25000,
-      tags: "",
-      notes: "",
-    })
+    try {
+      await onCreateLead?.(newLead)
+      setAddLeadOpen(false)
+      setFeedback({ type: "ok", text: `Added lead "${company}" to THALOS CRM.` })
+      setNewLeadForm({
+        company: "",
+        contact: "",
+        phone: "",
+        whatsappNumber: "",
+        email: "",
+        website: "",
+        city: "Ahmedabad",
+        category: "Clinic / Healthcare",
+        priority: "medium",
+        value: 25000,
+        tags: "",
+        notes: "",
+      })
+    } catch (err: any) {
+      setNewLeadError(err?.message || "Failed to save lead to backend database.")
+    }
   }
 
   const toggleLeadSelection = (id: string) => {
@@ -1387,31 +1339,40 @@ export function LeadDetailsWorkspace(props: RevenueWorkspaceProps) {
       taskId,
       createdAt: new Date().toISOString(),
     }
-    onDispatchStateAction?.({ type: "add-follow-up", followUp, linkedTask })
-    onDispatchStateAction?.({
-      type: "add-activity",
-      activity: {
-        id: newUuid(),
-        recordId: lead.id,
-        agentId: "agent-hunter",
-        action: "scheduled follow-up",
-        detail: `${fuDate} · ${fuReason.trim()}`,
-        timestamp: new Date().toISOString(),
-      },
-    })
-    scheduleFollowUpApi({
-      entity_type: "lead",
-      entity_id: lead.id,
-      due_date: fuDate,
-      reminder_note: fuReason.trim(),
-      reason: fuReason.trim(),
-      priority: fuPriority,
-      next_action: fuNextAction.trim() || undefined,
-    }).catch(() => {})
-
-    setFuReason("")
-    setFuNextAction("")
-    setNotice(`Follow-up scheduled for ${fuDate} and synced to My priorities.`)
+    try {
+      const fuRes = await scheduleFollowUpApi({
+        entity_type: "lead",
+        entity_id: lead.id,
+        due_date: fuDate,
+        reminder_note: fuReason.trim(),
+        reason: fuReason.trim(),
+        priority: fuPriority,
+        next_action: fuNextAction.trim() || undefined,
+      })
+      const persistedFollowUp = (fuRes as any)?.follow_up
+      const persistedId = persistedFollowUp?.id || fuId
+      onDispatchStateAction?.({
+        type: "add-follow-up",
+        followUp: { ...followUp, id: persistedId },
+        linkedTask: { ...linkedTask, id: `task-${persistedId}` },
+      })
+      onDispatchStateAction?.({
+        type: "add-activity",
+        activity: {
+          id: newUuid(),
+          recordId: lead.id,
+          agentId: "agent-hunter",
+          action: "scheduled follow-up",
+          detail: `${fuDate} · ${fuReason.trim()}`,
+          timestamp: new Date().toISOString(),
+        },
+      })
+      setFuReason("")
+      setFuNextAction("")
+      setNotice(`Follow-up scheduled for ${fuDate} and saved to backend.`)
+    } catch (err: any) {
+      setNotice(`Follow-up failed: ${err?.message || "Verify backend connection and authentication."}`)
+    }
   }
 
   const leadMessages = (data.outreachMessages || []).filter((m) => m.leadId === lead.id)
@@ -1595,9 +1556,13 @@ export function LeadDetailsWorkspace(props: RevenueWorkspaceProps) {
                         type="button"
                         className="secondary-action"
                         style={{ fontSize: "10px", padding: "3px 8px" }}
-                        onClick={() => {
-                          onDispatchStateAction?.({ type: "complete-follow-up", id: f.id })
-                          completeFollowUpApi(f.id, "Completed from Lead Details").catch(() => {})
+                        onClick={async () => {
+                          try {
+                            await completeFollowUpApi(f.id, "Completed from Lead Details")
+                            onDispatchStateAction?.({ type: "complete-follow-up", id: f.id })
+                          } catch (err: any) {
+                            setNotice(`Failed to complete follow-up: ${err?.message || "Backend request failed."}`)
+                          }
                         }}
                       >
                         Mark Done
@@ -1959,13 +1924,13 @@ export function OutreachStudioWorkspace(props: RevenueWorkspaceProps) {
         body: localTpl.body,
       })
       if (res?.template?.id) localTpl.id = res.template.id
-    } catch {
-      // Keep local template persisted in state
+      onDispatchStateAction?.({ type: "add-template", template: localTpl })
+      setSelectedTemplateId(localTpl.id)
+      setNewTemplateName("")
+      setNotice({ type: "ok", text: `Saved template "${localTpl.name}".` })
+    } catch (err: any) {
+      setNotice({ type: "err", text: err?.message || "Failed to save template on backend." })
     }
-    onDispatchStateAction?.({ type: "add-template", template: localTpl })
-    setSelectedTemplateId(localTpl.id)
-    setNewTemplateName("")
-    setNotice({ type: "ok", text: `Saved template "${localTpl.name}".` })
   }
 
   const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1982,36 +1947,26 @@ export function OutreachStudioWorkspace(props: RevenueWorkspaceProps) {
 
     setUploadingAttachment(true)
     try {
-      const previewUrl = await new Promise<string>((resolve) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result || ""))
-        reader.readAsDataURL(file)
-      })
-
-      let savedId = newUuid()
-      try {
-        const res = await uploadOutreachAttachment(file, file.type === "application/pdf" ? "document" : "flyer")
-        if (res?.attachment?.id) {
-          savedId = res.attachment.id
-        }
-      } catch {
-        // Offline / placeholder DB fallback retains validated preview in state
+      const res = await uploadOutreachAttachment(file, file.type === "application/pdf" ? "document" : "flyer")
+      if (!res?.attachment?.id) {
+        throw new Error("Backend did not return a saved attachment ID")
       }
+      const inMemoryPreview = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined
 
       const newAtt: OutreachAttachment = {
-        id: savedId,
-        originalFilename: file.name,
-        mimeType: file.type || "image/png",
-        fileSizeBytes: file.size,
-        category: file.type === "application/pdf" ? "document" : "flyer",
-        previewUrl,
-        createdAt: new Date().toISOString(),
+        id: res.attachment.id,
+        originalFilename: res.attachment.original_filename || file.name,
+        mimeType: res.attachment.mime_type || file.type || "image/png",
+        fileSizeBytes: Number(res.attachment.file_size_bytes || file.size),
+        category: res.attachment.category || (file.type === "application/pdf" ? "document" : "flyer"),
+        previewUrl: res.attachment.signed_url || res.attachment.public_url || inMemoryPreview,
+        createdAt: res.attachment.created_at || new Date().toISOString(),
       }
       onDispatchStateAction?.({ type: "add-attachment", attachment: newAtt })
       setSelectedAttachmentId(newAtt.id)
-      setNotice({ type: "ok", text: `Attached "${file.name}" (${Math.round(file.size / 1024)} KB).` })
+      setNotice({ type: "ok", text: `Uploaded "${file.name}" (${Math.round(file.size / 1024)} KB) to durable backend storage.` })
     } catch (err: any) {
-      setAttachmentError(err.message || "Upload failed")
+      setAttachmentError(err?.message || "Upload failed — check backend connection and authentication.")
     } finally {
       setUploadingAttachment(false)
     }
@@ -2050,55 +2005,36 @@ export function OutreachStudioWorkspace(props: RevenueWorkspaceProps) {
 
     setBusy(true)
     try {
-      let campaignId = newUuid()
-      try {
-        const cRes = await createOutreachCampaign({
-          name: campaignName.trim(),
-          description: campaignDesc.trim(),
-          channel,
-          template_id: selectedTemplateId || null,
-          attachment_id: selectedAttachmentId || null,
-          filters: { filterCategory, filterLocation, filterStatus, filterTag },
-          recipient_lead_ids: selectedLeads.map((l) => l.id),
-          scheduled_for: scheduledFor || null,
-        })
-        if (cRes?.campaign?.id) campaignId = cRes.campaign.id
-      } catch {
-        // Keep local campaign persisted when backend DB is placeholder
-      }
-
-      const localCampaign: Campaign = {
-        id: campaignId,
+      const cRes = await createOutreachCampaign({
         name: campaignName.trim(),
         description: campaignDesc.trim(),
-        agentId: "agent-hunter",
-        status: submitForApproval ? "pending_approval" : "draft",
-        leadIds: selectedLeads.map((l) => l.id),
         channel,
-        templateId: selectedTemplateId || null,
-        attachmentId: selectedAttachmentId || null,
-        recipientCount: selectedLeads.length,
-        scheduledFor: scheduledFor || null,
-        createdAt: new Date().toISOString(),
+        template_id: selectedTemplateId || null,
+        attachment_id: selectedAttachmentId || null,
+        filters: { filterCategory, filterLocation, filterStatus, filterTag },
+        recipient_lead_ids: selectedLeads.map((l) => l.id),
+        scheduled_for: scheduledFor || null,
+      })
+      const campaignId = cRes?.campaign?.id
+      if (!campaignId) {
+        throw new Error("Campaign creation did not return a persistent ID.")
       }
-      onDispatchStateAction?.({ type: "create-campaign", campaign: localCampaign })
 
-      let composedMessages: OutreachMessage[] = []
-      try {
-        const apiRes = await composeOutreachMessages({
-          lead_ids: selectedLeads.map((l) => l.id),
-          raw_body: rawBody,
-          subject: channel === "email" ? subject : undefined,
-          channel,
-          campaign_id: campaignId,
-          template_id: selectedTemplateId || null,
-          attachment_id: selectedAttachmentId || null,
-          custom_variables: { service_name: serviceName },
-          scheduled_for: scheduledFor || null,
-          submit_for_approval: submitForApproval,
-        })
-        if (Array.isArray(apiRes?.messages) && apiRes.messages.length > 0) {
-          composedMessages = apiRes.messages.map((m: any) => ({
+      const apiRes = await composeOutreachMessages({
+        lead_ids: selectedLeads.map((l) => l.id),
+        raw_body: rawBody,
+        subject: channel === "email" ? subject : undefined,
+        channel,
+        campaign_id: campaignId,
+        template_id: selectedTemplateId || null,
+        attachment_id: selectedAttachmentId || null,
+        custom_variables: { service_name: serviceName },
+        scheduled_for: scheduledFor || null,
+        submit_for_approval: submitForApproval,
+      })
+
+      const composedMessages: OutreachMessage[] = Array.isArray(apiRes?.messages)
+        ? apiRes.messages.map((m: any) => ({
             id: m.id,
             campaignId: m.campaign_id,
             leadId: m.lead_id,
@@ -2119,72 +2055,35 @@ export function OutreachStudioWorkspace(props: RevenueWorkspaceProps) {
             responseStatus: m.response_status || "none",
             createdAt: m.created_at,
           }))
-        }
-      } catch {
-        // Build validated local outreach records if backend DB is placeholder
+        : []
+
+      const localCampaign: Campaign = {
+        id: campaignId,
+        name: campaignName.trim(),
+        description: campaignDesc.trim(),
+        agentId: "agent-hunter",
+        status: submitForApproval ? "pending_approval" : "draft",
+        leadIds: selectedLeads.map((l) => l.id),
+        channel,
+        templateId: selectedTemplateId || null,
+        attachmentId: selectedAttachmentId || null,
+        recipientCount: selectedLeads.length,
+        scheduledFor: scheduledFor || null,
+        createdAt: cRes.campaign?.created_at || new Date().toISOString(),
       }
+      onDispatchStateAction?.({ type: "create-campaign", campaign: localCampaign })
 
-      if (composedMessages.length === 0) {
-        composedMessages = selectedLeads.map((l) => {
-          const r = renderMessageForLead(rawBody, l, { service_name: serviceName })
-          const phone = l.whatsappNumber || l.phone || ""
-          const msgId = newUuid()
-          const approvalId = submitForApproval ? newUuid() : null
-
-          if (submitForApproval && approvalId) {
-            onDispatchStateAction?.({
-              type: "merge-backend-data",
-              updates: {
-                approvals: [
-                  {
-                    id: approvalId,
-                    title: `${l.company} · ${channel.toUpperCase()} outreach`,
-                    agentId: "agent-hunter",
-                    action: `Approve ${channel.toUpperCase()} outreach for ${l.company}`,
-                    reason: `Campaign: ${campaignName.trim()}`,
-                    impact: selectedAttachment ? `Includes attachment: ${selectedAttachment.originalFilename}` : "Direct outreach message",
-                    risk: "Medium · external communication",
-                    context: r.renderedBody,
-                    status: "Pending" as const,
-                    created: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-                  },
-                  ...data.approvals,
-                ],
-              },
-            })
-          }
-
-          return {
-            id: msgId,
-            campaignId,
-            leadId: l.id,
-            templateId: selectedTemplateId || null,
-            attachmentId: selectedAttachmentId || null,
-            channel,
-            recipientPhone: phone,
-            recipientEmail: l.email || null,
-            subject: channel === "email" ? subject : null,
-            rawBody,
-            renderedBody: r.renderedBody,
-            missingVariables: r.missingVariables,
-            status: submitForApproval ? "pending_approval" : "draft",
-            approvalId,
-            waLink: phone ? buildWhatsAppClickToChatLink(phone, r.renderedBody) : null,
-            scheduledFor: scheduledFor || null,
-            deliveryStatus: "not_sent",
-            responseStatus: "none",
-            createdAt: new Date().toISOString(),
-          }
-        })
+      if (composedMessages.length > 0) {
+        onDispatchStateAction?.({ type: "add-outreach-messages", messages: composedMessages })
       }
-
-      onDispatchStateAction?.({ type: "add-outreach-messages", messages: composedMessages })
       setNotice({
         type: "ok",
         text: submitForApproval
           ? `Campaign "${campaignName.trim()}" queued ${composedMessages.length} message(s) for approval. Open Communication Centre to approve and launch WhatsApp.`
           : `Saved ${composedMessages.length} draft message(s) under "${campaignName.trim()}".`,
       })
+    } catch (err: any) {
+      setNotice({ type: "err", text: err?.message || "Failed to save campaign and compose messages on backend." })
     } finally {
       setBusy(false)
     }
@@ -2594,18 +2493,18 @@ export function CommunicationCentreWorkspace(props: RevenueWorkspaceProps) {
     }
     try {
       await approveOutreachMessageApi(msg.id)
-    } catch {
-      // Local sync fallback
+      onDispatchStateAction?.({
+        type: "update-outreach-message",
+        id: msg.id,
+        updates: { status: msg.scheduledFor ? "scheduled" : "approved" },
+      })
+      if (msg.approvalId) {
+        onDispatchStateAction?.({ type: "approval", id: msg.approvalId, status: "Approved" })
+      }
+      setNotice({ type: "ok", text: "Message approved on backend. You may now open WhatsApp to send manually." })
+    } catch (err: any) {
+      setNotice({ type: "err", text: err?.message || "Failed to approve message on backend." })
     }
-    onDispatchStateAction?.({
-      type: "update-outreach-message",
-      id: msg.id,
-      updates: { status: msg.scheduledFor ? "scheduled" : "approved" },
-    })
-    if (msg.approvalId) {
-      onDispatchStateAction?.({ type: "approval", id: msg.approvalId, status: "Approved" })
-    }
-    setNotice({ type: "ok", text: "Message approved. You may now open WhatsApp to send manually." })
   }
 
   const handleOpenWhatsApp = async (msg: OutreachMessage) => {
@@ -2618,37 +2517,40 @@ export function CommunicationCentreWorkspace(props: RevenueWorkspaceProps) {
     window.open(waUrl, "_blank", "noopener,noreferrer")
     try {
       await openOutreachWhatsAppApi(msg.id)
-    } catch {
-      // Local sync fallback
+      onDispatchStateAction?.({
+        type: "update-outreach-message",
+        id: msg.id,
+        updates: {
+          status: "link_opened",
+          deliveryStatus: "user_opened_chat",
+          openedAt: new Date().toISOString(),
+          waLink: waUrl,
+        },
+      })
+      onDispatchStateAction?.({
+        type: "add-activity",
+        activity: {
+          id: newUuid(),
+          recordId: msg.leadId,
+          agentId: "agent-operator",
+          action: "opened WhatsApp click-to-chat (awaiting manual send)",
+          detail: lead?.company || msg.leadId,
+          timestamp: new Date().toISOString(),
+          channel: "whatsapp",
+          attachmentId: msg.attachmentId,
+          campaignId: msg.campaignId,
+        },
+      })
+      setNotice({
+        type: "ok",
+        text: `Opened user-initiated WhatsApp chat for ${lead?.company || "lead"}. It is NOT marked sent until you confirm "Mark Contacted".`,
+      })
+    } catch (err: any) {
+      setNotice({
+        type: "err",
+        text: `Opened WhatsApp link, but failed to log click-to-chat on backend: ${err?.message || "API error"}`,
+      })
     }
-    onDispatchStateAction?.({
-      type: "update-outreach-message",
-      id: msg.id,
-      updates: {
-        status: "link_opened",
-        deliveryStatus: "user_opened_chat",
-        openedAt: new Date().toISOString(),
-        waLink: waUrl,
-      },
-    })
-    onDispatchStateAction?.({
-      type: "add-activity",
-      activity: {
-        id: newUuid(),
-        recordId: msg.leadId,
-        agentId: "agent-operator",
-        action: "opened WhatsApp click-to-chat (awaiting manual send)",
-        detail: lead?.company || msg.leadId,
-        timestamp: new Date().toISOString(),
-        channel: "whatsapp",
-        attachmentId: msg.attachmentId,
-        campaignId: msg.campaignId,
-      },
-    })
-    setNotice({
-      type: "ok",
-      text: `Opened user-initiated WhatsApp chat for ${lead?.company || "lead"}. It is NOT marked sent until you confirm "Mark Contacted".`,
-    })
   }
 
   const handleMarkContacted = async (msg: OutreachMessage) => {
@@ -2658,42 +2560,42 @@ export function CommunicationCentreWorkspace(props: RevenueWorkspaceProps) {
     }
     try {
       await markOutreachContactedApi(msg.id, "Manual send confirmed in Communication Centre")
-    } catch {
-      // Local sync fallback
-    }
-    const now = new Date().toISOString()
-    onDispatchStateAction?.({
-      type: "update-outreach-message",
-      id: msg.id,
-      updates: {
-        status: "dispatched_manual",
-        deliveryStatus: "user_confirmed_sent",
-        manualSentAt: now,
-      },
-    })
-    if (lead) {
-      const earlyStage = ["New", "new", "researching", "outreach_drafted"].includes(lead.stage)
-      onUpdateLead?.(lead.id, {
-        ...(earlyStage ? { stage: "Contacted" } : {}),
-        lastContactedAt: now,
-        lastOutreachStatus: "user_confirmed_sent",
+      const now = new Date().toISOString()
+      onDispatchStateAction?.({
+        type: "update-outreach-message",
+        id: msg.id,
+        updates: {
+          status: "dispatched_manual",
+          deliveryStatus: "user_confirmed_sent",
+          manualSentAt: now,
+        },
       })
+      if (lead) {
+        const earlyStage = ["New", "new", "researching", "outreach_drafted"].includes(lead.stage)
+        onUpdateLead?.(lead.id, {
+          ...(earlyStage ? { stage: "Contacted" } : {}),
+          lastContactedAt: now,
+          lastOutreachStatus: "user_confirmed_sent",
+        })
+      }
+      onDispatchStateAction?.({
+        type: "add-activity",
+        activity: {
+          id: newUuid(),
+          recordId: msg.leadId,
+          agentId: "agent-operator",
+          action: "confirmed manual outreach sent",
+          detail: `${lead?.company || "Lead"}${msg.attachmentId ? " (with attachment)" : ""}`,
+          timestamp: now,
+          channel: msg.channel,
+          attachmentId: msg.attachmentId,
+          campaignId: msg.campaignId,
+        },
+      })
+      setNotice({ type: "ok", text: `Marked ${lead?.company || "lead"} as Contacted.` })
+    } catch (err: any) {
+      setNotice({ type: "err", text: err?.message || "Failed to confirm manual send on backend." })
     }
-    onDispatchStateAction?.({
-      type: "add-activity",
-      activity: {
-        id: newUuid(),
-        recordId: msg.leadId,
-        agentId: "agent-operator",
-        action: "confirmed manual outreach sent",
-        detail: `${lead?.company || "Lead"}${msg.attachmentId ? " (with attachment)" : ""}`,
-        timestamp: now,
-        channel: msg.channel,
-        attachmentId: msg.attachmentId,
-        campaignId: msg.campaignId,
-      },
-    })
-    setNotice({ type: "ok", text: `Marked ${lead?.company || "lead"} as Contacted.` })
   }
 
   const handleSaveResponse = async (e: React.FormEvent) => {
@@ -2711,8 +2613,9 @@ export function CommunicationCentreWorkspace(props: RevenueWorkspaceProps) {
         follow_up_date: respFollowUpDate || undefined,
         follow_up_reason: respNextAction || `Follow up on ${respStatus} response`,
       })
-    } catch {
-      // Local sync fallback
+    } catch (err: any) {
+      setNotice({ type: "err", text: err?.message || "Failed to save response on backend." })
+      return
     }
 
     onDispatchStateAction?.({
@@ -2846,9 +2749,14 @@ export function CommunicationCentreWorkspace(props: RevenueWorkspaceProps) {
                       type="button"
                       className="primary-action"
                       style={{ fontSize: "10px", padding: "3px 8px" }}
-                      onClick={() => {
-                        onDispatchStateAction?.({ type: "complete-follow-up", id: f.id })
-                        completeFollowUpApi(f.id, "Completed in Communication Centre").catch(() => {})
+                      onClick={async () => {
+                        try {
+                          await completeFollowUpApi(f.id, "Completed in Communication Centre")
+                          onDispatchStateAction?.({ type: "complete-follow-up", id: f.id })
+                          setNotice({ type: "ok", text: "Follow-up marked completed." })
+                        } catch (err: any) {
+                          setNotice({ type: "err", text: err?.message || "Failed to complete follow-up on backend." })
+                        }
                       }}
                     >
                       Complete

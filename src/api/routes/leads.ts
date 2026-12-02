@@ -13,7 +13,8 @@ import {
   VALID_LEAD_PRIORITIES,
 } from '../../business/crmService.js';
 import { reportingService } from '../../business/reportingService.js';
-import { leadImportService, type DuplicatePolicy } from '../../business/leadImportService.js';
+import { computeLeadTriage, leadImportService, type DuplicatePolicy } from '../../business/leadImportService.js';
+import { execute as websiteAuditExecute } from '../../execution/tools/websiteAudit.js';
 
 const router = Router();
 
@@ -268,10 +269,12 @@ router.get(
     }
 
     const supabase = getSupabase();
+    const workspaceId = getWorkspaceId(req);
     const { data: lead, error } = await supabase
       .from('leads')
       .select('*')
       .eq('id', req.params.id)
+      .eq('workspace_id', workspaceId)
       .single();
 
     if (error || !lead) throw new AppError(404, 'Lead not found');
@@ -423,7 +426,11 @@ router.patch(
     }
 
     try {
-      const { lead } = await crmService.updateLead(req.params.id as string, updates, req.auth?.sub ?? 'system');
+      const { lead } = await crmService.updateLead(
+        req.params.id as string,
+        { ...updates, workspace_id: getWorkspaceId(req) },
+        req.auth?.sub ?? 'system'
+      );
 
       // Log stage changes to activity
       if (updates.stage) {
@@ -501,6 +508,119 @@ router.post(
     if (error || !entry) throw new AppError(500, 'Failed to log activity', error?.message);
 
     res.status(201).json({ activity: entry });
+  }
+);
+
+// ── Triage & Score Lead ───────────────────────────────────────
+router.post(
+  '/:id/triage',
+  param('id').isUUID(),
+  async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Invalid lead ID' });
+      return;
+    }
+
+    const supabase = getSupabase();
+    const workspaceId = getWorkspaceId(req);
+    const { data: lead, error } = await supabase
+      .from('leads')
+      .select('*')
+      .eq('id', req.params.id)
+      .eq('workspace_id', workspaceId)
+      .single();
+
+    if (error || !lead) throw new AppError(404, 'Lead not found');
+
+    const triage = computeLeadTriage({
+      name: lead.name,
+      phone: lead.phone,
+      whatsapp_number: lead.whatsapp_number ?? undefined,
+      website: lead.website ?? undefined,
+      location: lead.location ?? undefined,
+      industry: lead.industry ?? undefined,
+      email: lead.email ?? undefined,
+      notes: lead.notes ?? undefined,
+    });
+
+    const priority = triage.tier === 'A' ? 'high' : triage.tier === 'B' ? 'medium' : 'low';
+    const { lead: updated } = await crmService.updateLead(
+      lead.id,
+      {
+        score: triage.score,
+        tier: triage.tier,
+        triage_reasons: triage.reasons,
+        score_reasons: triage.reasons,
+        priority,
+        workspace_id: workspaceId,
+      },
+      req.auth?.sub ?? 'founder'
+    );
+
+    res.json({ lead: updated, triage });
+  }
+);
+
+// ── Enrich Lead Profile ───────────────────────────────────────
+router.post(
+  '/:id/enrich',
+  param('id').isUUID(),
+  async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Invalid lead ID' });
+      return;
+    }
+
+    const supabase = getSupabase();
+    const workspaceId = getWorkspaceId(req);
+    const { data: lead, error } = await supabase
+      .from('leads')
+      .select('*')
+      .eq('id', req.params.id)
+      .eq('workspace_id', workspaceId)
+      .single();
+
+    if (error || !lead) throw new AppError(404, 'Lead not found');
+
+    const enrichment: Record<string, unknown> = {
+      phone_verified_format: Boolean(lead.phone && String(lead.phone).replace(/\D/g, '').length >= 10),
+      whatsapp_ready: Boolean((lead.whatsapp_number || lead.phone || '').replace(/\D/g, '').length >= 10),
+      has_email: Boolean(lead.email),
+      has_website: Boolean(lead.website),
+      checked_at: new Date().toISOString(),
+    };
+
+    if (lead.website) {
+      try {
+        const auditResult = await websiteAuditExecute({ url: lead.website });
+        enrichment.website_audit = auditResult.output;
+        enrichment.website_evidence = auditResult.evidence;
+      } catch (err: unknown) {
+        enrichment.website_audit_error = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    const { lead: updated } = await crmService.updateLead(
+      lead.id,
+      {
+        research_status: 'complete',
+        verified_claims: enrichment,
+        workspace_id: workspaceId,
+      },
+      req.auth?.sub ?? 'founder'
+    );
+
+    await supabase.from('lead_activities').insert({
+      lead_id: lead.id,
+      activity: 'lead_enriched',
+      description: `Lead profile enriched${lead.website ? ` (website audited: ${lead.website})` : ' (contact & readiness verified)'}`,
+      agent: req.auth?.sub ?? 'founder',
+      metadata: enrichment,
+    });
+
+    res.json({ lead: updated, enrichment });
   }
 );
 

@@ -22,6 +22,7 @@ import { executeTool } from '../execution/toolDispatcher.js';
 import { loadToolSpecs } from './toolRegistry.js';
 import { assembleContext } from './contextAssembler.js';
 import { agentService, CANONICAL_AGENTS } from './agentService.js';
+import { memoryService } from '../persistence/memoryService.js';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface OrchestrateInput {
@@ -29,6 +30,8 @@ export interface OrchestrateInput {
   history: Array<{ role: string; content: string; timestamp?: string }>;
   sessionDate: string;
   correlationId?: string;
+  model?: string;
+  provider?: string;
 }
 
 export type ActionStatus = 'none' | 'plan' | 'pending_approval' | 'attempted' | 'completed' | 'clarification_needed';
@@ -184,7 +187,9 @@ async function runToolLoop(
   tools: ToolDefinition[],
   agentId: string,
   modelCapability: 'fast' | 'quality' = 'fast',
-  correlationId?: string
+  correlationId?: string,
+  modelOverride?: string,
+  providerOverride?: string
 ): Promise<{
   finalResponse: string;
   actionsTaken: string[];
@@ -209,6 +214,8 @@ async function runToolLoop(
     const response = await llmCall(loopMessages, {
       tools: tools.length > 0 ? tools : undefined,
       capability: modelCapability,
+      ...(modelOverride ? { model: modelOverride } : {}),
+      ...(providerOverride ? { provider: providerOverride } : {}),
       max_tokens: 1500,
       temperature: 0.3,
     });
@@ -505,12 +512,14 @@ export async function executeTaskPlan(
   pendingApprovals: string[];
   failedTasks: string[];
   unverifiedClaims: string[];
+  tokensUsed: number;
 }> {
   plan.status = 'executing';
   const completedTasks: string[] = [];
   const pendingApprovals: string[] = [];
   const failedTasks: string[] = [];
   const unverifiedClaims: string[] = [];
+  let tokensUsed = 0;
 
   let previousContext: Record<string, unknown> = {};
 
@@ -529,6 +538,8 @@ export async function executeTaskPlan(
         correlation_id: correlationId,
       });
 
+      tokensUsed += delegationRes.provenance?.tokens_used ?? 0;
+
       if (delegationRes.status === 'completed') {
         subtask.status = 'completed';
         subtask.result = delegationRes.output;
@@ -537,6 +548,8 @@ export async function executeTaskPlan(
         previousContext = { ...previousContext, [subtask.task_type]: delegationRes.output };
       } else if (delegationRes.status === 'awaiting_approval') {
         subtask.status = 'completed';
+        subtask.result = delegationRes.output;
+        subtask.evidence = delegationRes.evidence;
         pendingApprovals.push(`[${subtask.agent}] ${subtask.description}`);
       } else {
         subtask.status = 'failed';
@@ -569,6 +582,22 @@ export async function executeTaskPlan(
 
   if (completedTasks.length > 0) {
     summaryLines.push(`\n### Completed Actions:\n${completedTasks.map((t) => `- ${t}`).join('\n')}`);
+    const detailedOutputs = plan.subtasks
+      .filter((s) => s.status === 'completed' && (s.evidence || s.result))
+      .map((s) => {
+        const snippet =
+          s.evidence ||
+          (typeof s.result === 'string'
+            ? s.result
+            : s.result && typeof s.result === 'object'
+              ? JSON.stringify(s.result).slice(0, 240)
+              : '');
+        return `- [${s.agent}] ${snippet}`;
+      })
+      .filter(Boolean);
+    if (detailedOutputs.length > 0) {
+      summaryLines.push(`\n### Subtask Findings:\n${detailedOutputs.join('\n')}`);
+    }
   }
   if (pendingApprovals.length > 0) {
     summaryLines.push(`\n### Actions Pending Founder Approval:\n${pendingApprovals.map((t) => `- ${t}`).join('\n')}`);
@@ -587,6 +616,7 @@ export async function executeTaskPlan(
     pendingApprovals,
     failedTasks,
     unverifiedClaims,
+    tokensUsed,
   };
 }
 
@@ -646,7 +676,7 @@ export function checkMissingRequiredInfo(
  * Main THALOS Orchestration Entry Point
  */
 export async function thalosOrchestrate(input: OrchestrateInput): Promise<OrchestrateResult> {
-  const { message, history, sessionDate, correlationId } = input;
+  const { message, history, sessionDate, correlationId, model: modelOverride, provider: providerOverride } = input;
   let totalTokens = 0;
   let lastModel = 'unknown';
 
@@ -708,7 +738,7 @@ export async function thalosOrchestrate(input: OrchestrateInput): Promise<Orches
           action_status: actionStatus,
           actions_taken: planResult.completedTasks,
           pending_approvals: planResult.pendingApprovals,
-          tokens_used: 150,
+          tokens_used: planResult.tokensUsed,
           model_used: 'thalos/cognitive_planner',
         };
       }
@@ -720,8 +750,29 @@ export async function thalosOrchestrate(input: OrchestrateInput): Promise<Orches
     // 2. Select agent
     const agentId = selectAgent(intent);
 
-    // 3. Build live business context
+    // 3. Build live business context & retrieve relevant verified memory
     const businessContext = await buildBusinessContext();
+    let relevantMemories: Array<{ title: string; content: string; category?: string; scope?: string; citation?: string }> = [];
+    try {
+      const mem = await memoryService.retrieveRelevantMemory(message, { topK: 5, allowedScopes: ['global'] });
+      relevantMemories = [
+        ...(mem.knowledgeItems ?? []).map((item) => ({
+          title: item.title,
+          content: item.content,
+          category: item.category,
+          scope: item.scope,
+          citation: item.citation,
+        })),
+        ...(mem.documentChunks ?? []).slice(0, 3).map((chunk) => ({
+          title: chunk.document_title || 'Document Knowledge',
+          content: chunk.content,
+          scope: 'global',
+          citation: chunk.citation,
+        })),
+      ];
+    } catch {
+      // Non-fatal if knowledge tables are empty or mocked in unit tests
+    }
 
     // 4. Load agent definition from DB
     const supabase = getSupabase();
@@ -740,6 +791,7 @@ export async function thalosOrchestrate(input: OrchestrateInput): Promise<Orches
     const assembled = assembleContext({
       systemPrompt: baseSystemPrompt,
       businessContext,
+      relevantMemories,
       history,
       userMessage: message,
       maxTokens: 4000,
@@ -757,7 +809,9 @@ export async function thalosOrchestrate(input: OrchestrateInput): Promise<Orches
         toolSpecs as ToolDefinition[],
         agentId,
         modelCapability,
-        correlationId
+        correlationId,
+        modelOverride,
+        providerOverride
       );
 
       totalTokens = loopResult.tokensUsed;
@@ -805,6 +859,8 @@ export async function thalosOrchestrate(input: OrchestrateInput): Promise<Orches
     // Direct chat fallback when agent has no tools
     const directResponse = await llmCall(assembled.messages, {
       capability: modelCapability,
+      ...(modelOverride ? { model: modelOverride } : {}),
+      ...(providerOverride ? { provider: providerOverride } : {}),
       max_tokens: 1500,
       temperature: 0.3,
     });

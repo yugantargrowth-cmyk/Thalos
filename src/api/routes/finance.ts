@@ -174,6 +174,60 @@ router.post(
   }
 );
 
+router.post(
+  '/invoices/:id/verify-utr',
+  param('id').isUUID(),
+  body('utr_number').isString().trim().isLength({ min: 6, max: 64 }),
+  body('amount').optional().isNumeric().custom(v => parseFloat(v) > 0),
+  async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return;
+    }
+
+    const supabase = getSupabase();
+    const { data: invoice, error: invErr } = await supabase
+      .from('invoices')
+      .select('*')
+      .eq('id', req.params.id)
+      .single();
+
+    if (invErr || !invoice) {
+      throw new AppError(404, `Invoice not found: ${req.params.id}`);
+    }
+
+    const amount = req.body.amount !== undefined
+      ? parseFloat(req.body.amount)
+      : Number(invoice.balance_due ?? invoice.total ?? 0);
+
+    try {
+      const payment = await financeService.recordPayment({
+        invoice_id: req.params.id as string,
+        amount,
+        payment_date: new Date().toISOString().split('T')[0],
+        payment_method: 'upi',
+        reference: String(req.body.utr_number).trim(),
+        notes: 'Verified via UPI UTR submission',
+        evidence_type: 'manual_entry',
+      }, req.auth?.sub ?? 'founder');
+
+      res.json({
+        verified: true,
+        message: `UTR ${String(req.body.utr_number).trim()} recorded against invoice ${invoice.invoice_number ?? req.params.id}`,
+        payment,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('not found')) throw new AppError(404, msg);
+      if (msg.includes('already') || msg.includes('exceeds') || msg.includes('Cannot record')) {
+        throw new AppError(400, msg);
+      }
+      throw new AppError(500, 'Failed to verify UTR payment', msg);
+    }
+  }
+);
+
 router.get('/invoices/:id/pdf', param('id').isUUID(), async (req: Request, res: Response): Promise<void> => {
   const supabase = getSupabase();
   const { data: invoice } = await supabase.from('invoices').select('*').eq('id', req.params.id).single();

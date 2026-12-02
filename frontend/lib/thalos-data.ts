@@ -372,7 +372,16 @@ export function saveSavedState(state: DemoState): void {
   const g = globalThis as Record<string, any>;
   if (!g.window || !g.localStorage) return;
   try {
-    g.localStorage.setItem(THALOS_STATE_STORAGE_KEY, JSON.stringify(state));
+    // Strip large inline base64 previews from localStorage; durable storage lives on backend/Supabase Storage
+    const sanitizedState: DemoState = {
+      ...state,
+      outreachAttachments: (state.outreachAttachments || []).map((att) =>
+        att.previewUrl && att.previewUrl.startsWith("data:")
+          ? { ...att, previewUrl: undefined }
+          : att
+      ),
+    };
+    g.localStorage.setItem(THALOS_STATE_STORAGE_KEY, JSON.stringify(sanitizedState));
   } catch (e) {
     console.warn("Failed to persist THALOS state:", e);
   }

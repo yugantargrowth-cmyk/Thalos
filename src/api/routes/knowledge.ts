@@ -111,6 +111,7 @@ router.get('/documents', async (req: Request, res: Response): Promise<void> => {
   const supabase = getSupabase();
   const limit = parseInt(req.query.limit as string) || 50;
   const status = req.query.status as string | undefined;
+  const category = req.query.category as string | undefined;
 
   let q = supabase
     .from('documents')
@@ -119,6 +120,7 @@ router.get('/documents', async (req: Request, res: Response): Promise<void> => {
     .limit(limit);
 
   if (status) q = q.eq('status', status);
+  if (category) q = q.eq('category', category);
 
   const { data, error, count } = await q;
   if (error) throw new AppError(500, 'Failed to fetch documents');
@@ -149,6 +151,7 @@ router.post(
   '/search',
   body('query').isString().trim().isLength({ min: 3, max: 1000 }),
   body('top_k').optional().isInt({ min: 1, max: 20 }).toInt(),
+  body('limit').optional().isInt({ min: 1, max: 20 }).toInt(),
   body('category').optional().isString(),
   async (req: Request, res: Response): Promise<void> => {
     const errors = validationResult(req);
@@ -158,7 +161,8 @@ router.post(
     }
 
     const results = await hybridSearch({
-      query: req.body.query, topK: req.body.top_k ?? 5,
+      query: req.body.query,
+      topK: req.body.top_k ?? req.body.limit ?? 5,
       category: req.body.category,
     });
 

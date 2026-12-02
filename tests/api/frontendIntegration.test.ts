@@ -1,5 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { createApp } from '../../src/api/app.js';
 import { issueToken } from '../../src/api/middleware/auth.js';
 
@@ -45,6 +48,19 @@ vi.mock('../../src/intelligence/orchestrator.js', () => ({
 describe('Mission 1: Frontend Completion & Canonical Backend Integration', () => {
   const app = createApp();
   const token = issueToken();
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thalos-frontend-int-test-'));
+  const tempVaultPath = path.join(tempDir, '.thalos.vault.json');
+  const origVaultPath = process.env.THALOS_VAULT_PATH;
+
+  beforeAll(() => {
+    process.env.THALOS_VAULT_PATH = tempVaultPath;
+  });
+
+  afterAll(() => {
+    if (fs.existsSync(tempVaultPath)) fs.unlinkSync(tempVaultPath);
+    if (origVaultPath === undefined) delete process.env.THALOS_VAULT_PATH;
+    else process.env.THALOS_VAULT_PATH = origVaultPath;
+  });
 
   it('serves static frontend files and manifest from public directory', async () => {
     const resRoot = await request(app).get('/');
@@ -53,6 +69,22 @@ describe('Mission 1: Frontend Completion & Canonical Backend Integration', () =>
 
     const resManifest = await request(app).get('/manifest.webmanifest');
     expect(resManifest.status).toBe(200);
+
+    const resNestedRoute = await request(app).get('/revenue/lead-crm');
+    expect(resNestedRoute.status).toBe(200);
+    expect(resNestedRoute.headers['content-type']).toMatch(/html/);
+
+    const resIntegrationsRoute = await request(app).get('/execution-and-settings/integrations');
+    expect(resIntegrationsRoute.status).toBe(200);
+    expect(resIntegrationsRoute.headers['content-type']).toMatch(/html/);
+
+    const resPreflight = await request(app)
+      .options('/api/leads')
+      .set('Origin', 'http://localhost:3000')
+      .set('Access-Control-Request-Method', 'GET')
+      .set('Access-Control-Request-Headers', 'Authorization, x-workspace-id');
+    expect(resPreflight.status).toBe(204);
+    expect(resPreflight.headers['access-control-allow-headers']).toContain('x-workspace-id');
   });
 
   it('enforces authentication on protected business and intelligence APIs', async () => {

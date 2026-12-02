@@ -1,6 +1,5 @@
-import { getSupabase } from '../../lib/supabase.js';
-import { decryptCredential } from '../../lib/vault.js';
 import { config } from '../../lib/config.js';
+import { resolveProviderCredentialInfo } from '../../integrations/connectionTester.js';
 
 export async function execute(inputs: Record<string, unknown>): Promise<{
   output: unknown; evidence: string;
@@ -12,23 +11,11 @@ export async function execute(inputs: Record<string, unknown>): Promise<{
 
   if (!to || !subject || !html) throw new Error('to, subject, html are required');
 
-  let apiKey = (config.integrations as Record<string, any>)?.resend?.apiKey;
+  const cred = await resolveProviderCredentialInfo('resend');
+  const apiKey = cred.key;
 
-  if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {
-    const supabase = getSupabase();
-    const { data: integration } = await supabase
-      .from('integrations')
-      .select('metadata, status')
-      .eq('integration_id', 'resend')
-      .single();
-
-    if (!integration || !['configured','operational'].includes(integration.status)) {
-      throw new Error('Resend not configured. Set Resend API key in settings.json or Integrations and verify sender domain.');
-    }
-
-    const enc = (integration.metadata as Record<string, string>)?._enc;
-    if (!enc) throw new Error('Resend credential not found');
-    apiKey = decryptCredential(enc);
+  if (!apiKey) {
+    throw new Error('Resend not configured. Set Resend API key in server environment or Integrations and verify sender domain.');
   }
 
   const { default: nodeFetch } = await import('node-fetch');

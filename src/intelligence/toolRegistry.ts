@@ -303,6 +303,22 @@ const TOOL_PARAMS: Record<string, Record<string, unknown>> = {
     },
     required: ['workflow_name'],
   },
+  manage_worker: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['status', 'start', 'stop', 'restart', 'trigger_job', 'pause_job', 'resume_job'],
+        description: 'Allowlisted backend worker inspection or control operation',
+      },
+      job_type: {
+        type: 'string',
+        enum: ['scan_follow_ups', 'mark_overdue_invoices', 'monitor_pipeline', 'expire_approvals'],
+        description: 'Approved scheduled automation job name (required for trigger_job, pause_job, resume_job)',
+      },
+    },
+    required: ['action'],
+  },
 };
 
 export { TOOL_PARAMS };
@@ -528,6 +544,15 @@ export const TOOL_OUTPUT_SCHEMAS: Record<string, Record<string, unknown>> = {
       webhook_id: { type: 'string' },
     },
     required: ['status'],
+  },
+  manage_worker: {
+    type: 'object',
+    properties: {
+      action: { type: 'string' },
+      running: { type: 'boolean' },
+      schedules: { type: 'array' },
+    },
+    required: ['action'],
   },
 };
 
@@ -959,6 +984,9 @@ export const TOOL_CONTRACTS: Record<string, ToolContract> = {
   },
 };
 
+const MANAGE_WORKER_DESCRIPTION =
+  'Inspect, start, stop, restart, or trigger approved background automation jobs (scan_follow_ups, mark_overdue_invoices, monitor_pipeline, expire_approvals).';
+
 export function getToolContract(toolId: string): ToolContract | undefined {
   return TOOL_CONTRACTS[toolId];
 }
@@ -1033,7 +1061,7 @@ export async function loadToolSpecs(agentId: string): Promise<ToolSpec[]> {
 
   if (!tools) return [];
 
-  return tools.map(t => ({
+  const readyTools: ToolSpec[] = tools.map((t) => ({
     type: 'function' as const,
     function: {
       name: t.tool_id,
@@ -1041,4 +1069,21 @@ export async function loadToolSpecs(agentId: string): Promise<ToolSpec[]> {
       parameters: TOOL_PARAMS[t.tool_id] ?? { type: 'object', properties: {}, required: [] },
     },
   }));
+
+  // Expose safe built-in worker automation control to orchestrator/operator/analyst
+  if (
+    ['thalos', 'operator', 'analyst'].includes(agentId) &&
+    !readyTools.some((spec) => spec.function.name === 'manage_worker')
+  ) {
+    readyTools.push({
+      type: 'function' as const,
+      function: {
+        name: 'manage_worker',
+        description: MANAGE_WORKER_DESCRIPTION,
+        parameters: TOOL_PARAMS.manage_worker,
+      },
+    });
+  }
+
+  return readyTools;
 }

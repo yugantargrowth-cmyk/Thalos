@@ -32,7 +32,6 @@ export default function RootLayout({
   return (
     <html lang="en">
       <head>
-        <link rel="manifest" href="/manifest.json" />
         <style dangerouslySetInnerHTML={{ __html: '@media (orientation: landscape) { /* landscape mobile query */ }' }} />
       </head>
       <body className="antialiased">

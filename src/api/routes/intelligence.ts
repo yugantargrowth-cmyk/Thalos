@@ -99,6 +99,8 @@ router.post(
         history,
         sessionDate,
         correlationId,
+        model,
+        provider,
       });
     } catch (err) {
       const errStr = String(err);
@@ -181,10 +183,11 @@ router.post(
 
 /**
  * GET /api/intelligence/brief
- * Returns today's daily brief — generates if not yet created.
+ * Returns today's daily brief — regenerates if cached entry was offline/fallback ('none').
  */
 router.get('/brief', async (req: Request, res: Response): Promise<void> => {
   const today = new Date().toISOString().split('T')[0];
+  const forceRefresh = req.query.refresh === 'true';
   const supabase = getSupabase();
 
   const { data: existing } = await supabase
@@ -193,26 +196,33 @@ router.get('/brief', async (req: Request, res: Response): Promise<void> => {
     .eq('brief_date', today)
     .maybeSingle();
 
-  if (existing) {
+  if (existing && !forceRefresh && existing.model_used !== 'none' && existing.model_used !== 'fallback') {
     res.json({ brief: existing });
     return;
   }
 
   // Generate fresh brief
   const brief = await generateDailyBrief(today);
-  const { data: saved } = await supabase
-    .from('daily_briefs')
-    .insert({
-      brief_date: today,
-      content: brief.content,
-      context_snapshot: brief.context_snapshot,
-      model_used: brief.model_used,
-      token_count: brief.token_count,
-    })
-    .select()
-    .single();
+  const generatedPayload = {
+    brief_date: today,
+    content: brief.content,
+    context_snapshot: brief.context_snapshot,
+    model_used: brief.model_used,
+    token_count: brief.token_count,
+  };
 
-  res.json({ brief: saved });
+  // Only persist daily brief when generated with an active LLM provider; avoid poisoning cache with 'none' fallback
+  if (brief.model_used && !['none', 'fallback'].includes(brief.model_used)) {
+    const query = existing
+      ? supabase.from('daily_briefs').update(generatedPayload).eq('brief_date', today).select().maybeSingle()
+      : supabase.from('daily_briefs').insert(generatedPayload).select().maybeSingle();
+    const { data: saved } = await query;
+
+    res.json({ brief: saved ?? generatedPayload });
+    return;
+  }
+
+  res.json({ brief: generatedPayload });
 });
 
 /**

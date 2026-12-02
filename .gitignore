@@ -33,3 +33,6 @@ tmp_frontend_extract/
 # Uploads / temp
 uploads/
 tmp/
+.vercel
+.env*
+.thalos.vault.json

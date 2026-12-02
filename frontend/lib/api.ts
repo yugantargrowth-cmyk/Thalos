@@ -4,6 +4,14 @@
  */
 
 const TOKEN_KEY = "thalos_token"
+const RAW_API_BASE = (typeof process !== "undefined" && process.env.NEXT_PUBLIC_API_BASE_URL) || ""
+export const API_BASE_URL = RAW_API_BASE.replace(/\/+$/, "")
+
+export function buildApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`
+  return API_BASE_URL ? `${API_BASE_URL}${normalizedPath}` : normalizedPath
+}
 
 export interface AuthState {
   token: string | null
@@ -51,7 +59,7 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     headers.set("Authorization", `Bearer ${token}`)
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(buildApiUrl(path), {
     ...options,
     headers,
   })
@@ -87,7 +95,7 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
 // ── Auth APIs ─────────────────────────────────────────────────────────────
 
 export async function loginWithPin(pin: string): Promise<{ token: string; expires_in: number }> {
-  const res = await fetch("/api/auth/login", {
+  const res = await fetch(buildApiUrl("/api/auth/login"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ pin }),
@@ -144,8 +152,59 @@ export async function clearConversation(date?: string): Promise<{ success: boole
   )
 }
 
-export async function getDailyBrief(): Promise<{ brief: string; generated_at: string; items: any[] }> {
-  return apiFetch("/api/intelligence/brief")
+export async function getDailyBrief(refresh = false): Promise<{ brief: any }> {
+  return apiFetch(`/api/intelligence/brief${refresh ? "?refresh=true" : ""}`)
+}
+
+// ── Tasks & Projects ──────────────────────────────────────────────────────
+
+export async function fetchBackendTasks(params?: { status?: string; project_id?: string; limit?: number }): Promise<{ tasks: any[]; total: number }> {
+  const sp = new URLSearchParams()
+  if (params?.status) sp.set("status", params.status)
+  if (params?.project_id) sp.set("project_id", params.project_id)
+  if (params?.limit) sp.set("limit", String(params.limit))
+  const qs = sp.toString()
+  return apiFetch(`/api/tasks${qs ? `?${qs}` : ""}`)
+}
+
+export async function createBackendTask(task: {
+  title: string
+  description?: string
+  project_id?: string | null
+  priority?: "low" | "medium" | "high" | "urgent"
+  status?: string
+  assigned_to?: string
+  due_date?: string
+  tags?: string[]
+}): Promise<{ task: any }> {
+  return apiFetch("/api/tasks", {
+    method: "POST",
+    body: JSON.stringify(task),
+  })
+}
+
+export async function updateBackendTask(id: string, updates: Record<string, unknown>): Promise<{ task: any }> {
+  return apiFetch(`/api/tasks/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(updates),
+  })
+}
+
+export async function fetchBackendProjects(): Promise<{ projects: any[]; total: number }> {
+  return apiFetch("/api/projects")
+}
+
+export async function createBackendProject(project: {
+  client_id: string
+  name: string
+  description?: string
+  start_date?: string
+  due_date?: string
+}): Promise<{ project: any }> {
+  return apiFetch("/api/projects", {
+    method: "POST",
+    body: JSON.stringify(project),
+  })
 }
 
 // ── Leads CRM ─────────────────────────────────────────────────────────────
@@ -474,7 +533,7 @@ export async function getBackendFinanceSummary(): Promise<any> {
 
 export async function fetchBackendDocuments(category?: string): Promise<{ documents: any[]; total: number }> {
   const q = category ? `?category=${encodeURIComponent(category)}` : ""
-  return apiFetch(`/api/knowledge${q}`)
+  return apiFetch(`/api/knowledge/documents${q}`)
 }
 
 export async function uploadBackendDocument(file: File, category = "general", tags = ""): Promise<{ document: any }> {
@@ -492,22 +551,46 @@ export async function uploadBackendDocument(file: File, category = "general", ta
 export async function searchBackendKnowledge(query: string, matchCount = 5): Promise<{ results: any[] }> {
   return apiFetch("/api/knowledge/search", {
     method: "POST",
-    body: JSON.stringify({ query, limit: matchCount }),
+    body: JSON.stringify({ query, top_k: matchCount }),
   })
 }
 
 // ── Integrations ──────────────────────────────────────────────────────────
 
-export async function fetchIntegrationsStatus(): Promise<any> {
-  return apiFetch("/api/integrations/status")
+export async function fetchIntegrationsStatus(live = false): Promise<any> {
+  return apiFetch(`/api/integrations/status${live ? "?live=true" : ""}`)
 }
 
 export async function fetchModelsCatalogue(): Promise<any> {
   return apiFetch("/api/integrations/models")
 }
 
-export async function testBackendIntegration(provider: string): Promise<{ success: boolean; message: string; latency_ms?: number }> {
-  return apiFetch(`/api/integrations/${provider}/test`, {
+export interface IntegrationTestApiResult {
+  success: boolean
+  connected?: boolean
+  configured?: boolean
+  status?: string
+  latencyMs?: number
+  detail?: string
+  error?: string
+  errorCategory?: string
+  checkedAt?: string
+  message?: string
+  result?: {
+    success: boolean
+    connected?: boolean
+    configured?: boolean
+    status?: string
+    latencyMs?: number
+    detail?: string
+    error?: string
+    errorCategory?: string
+    checkedAt?: string
+  }
+}
+
+export async function testBackendIntegration(provider: string): Promise<IntegrationTestApiResult> {
+  return apiFetch<IntegrationTestApiResult>(`/api/integrations/${provider}/test`, {
     method: "POST",
   })
 }
@@ -535,6 +618,30 @@ export async function fetchBackendQueue(): Promise<{ queue: any }> {
 
 export async function fetchBackendAgents(): Promise<{ agents: any[] }> {
   return apiFetch("/api/system/agents")
+}
+
+export async function delegateToBackendAgent(
+  agentId: string,
+  payload: { task_type: string; input?: Record<string, unknown>; context?: Record<string, unknown>; max_steps?: number }
+): Promise<{ delegation: any }> {
+  return apiFetch(`/api/system/agents/${encodeURIComponent(agentId)}/delegate`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function fetchBackendWorkers(): Promise<{ worker: any; schedules: any[]; queue: any }> {
+  return apiFetch("/api/system/workers")
+}
+
+export async function controlBackendWorker(
+  action: "status" | "start" | "stop" | "restart" | "trigger_job" | "pause_job" | "resume_job",
+  jobType?: string
+): Promise<{ ok: boolean; worker: any; schedules: any[]; result?: any }> {
+  return apiFetch("/api/system/workers/control", {
+    method: "POST",
+    body: JSON.stringify({ action, ...(jobType ? { job_type: jobType } : {}) }),
+  })
 }
 
 export async function fetchBackendTools(): Promise<{ tools: any[] }> {

@@ -10,17 +10,18 @@ import {
 import {
   environments, initialDemoState, EMPTY_LIVE_STATE, loadSavedState, saveSavedState,
   resetToCleanState, resetToDemoState, slugify, workspaces,
-  type ApprovalStatus, type DemoState, type Environment, type OperationStatus, type TaskStatus, workspaceFromSlug
+  type ApprovalStatus, type DemoState, type Environment, type Lead, type OperationStatus, type TaskStatus, workspaceFromSlug
 } from "@/lib/thalos-data"
 import {
-  getStoredToken, setStoredToken, clearStoredToken, loginWithPin,
+  buildApiUrl, getStoredToken, setStoredToken, clearStoredToken, loginWithPin,
   chatWithThalos, fetchBackendLeads, createBackendLead, updateBackendLead,
   deleteBackendLead, bulkUpdateBackendLeads, fetchBackendLeadImports,
   fetchOutreachTemplates, fetchOutreachAttachments, fetchOutreachCampaigns,
   fetchOutreachHistory, fetchFollowUps,
   fetchBackendClients, createBackendClient, updateBackendClient,
   fetchBackendApprovals, approveBackendAction, rejectBackendAction,
-  fetchBackendInvoices, createBackendInvoice, verifyBackendUtr, checkBackendReady, fetchIntegrationsStatus
+  fetchBackendInvoices, createBackendInvoice, verifyBackendUtr, checkBackendReady, fetchIntegrationsStatus,
+  fetchBackendTasks, createBackendTask, updateBackendTask, fetchBackendProjects
 } from "@/lib/api"
 import { WorkspaceContent } from "@/components/workspace-content"
 import { PwaInstallButton, usePwaStatus } from "@/components/pwa-runtime"
@@ -208,7 +209,17 @@ function reducer(state: DemoState, action: any): DemoState {
     return resetToDemoState()
   }
   if (action.type === "import-leads") {
-    const updated = { ...state, leads: [...action.leads, ...state.leads] }
+    const incoming: Lead[] = Array.isArray(action.leads) ? action.leads : []
+    const existingIds = new Set(state.leads.map((l) => l.id))
+    const mergedNew = incoming.filter((l) => l?.id && !existingIds.has(l.id))
+    const updatedIncomingMap = new Map(incoming.filter((l) => l?.id).map((l) => [l.id, l]))
+    const updated = {
+      ...state,
+      leads: [
+        ...mergedNew,
+        ...state.leads.map((l) => (updatedIncomingMap.has(l.id) ? { ...l, ...updatedIncomingMap.get(l.id)! } : l)),
+      ],
+    }
     saveSavedState(updated)
     return updated
   }
@@ -377,15 +388,15 @@ function reducer(state: DemoState, action: any): DemoState {
   if (action.type === "create-task") {
     const n = state.tasks.filter((t) => t.id.startsWith("task-local-")).length + 1
     const newTask = {
-      id: `task-local-${Date.now()}-${n}`,
+      id: action.id || `task-local-${Date.now()}-${n}`,
       title: action.title || "New task",
-      projectId: state.projects[0]?.id || "project-local",
-      agentId: "agent-operator",
-      assignee: "You",
-      priority: "Normal" as const,
+      projectId: action.projectId || state.projects[0]?.id || "project-local",
+      agentId: action.agentId || "agent-operator",
+      assignee: action.assignee || "You",
+      priority: action.priority || ("Normal" as const),
       status: "Open" as const,
-      due: "Today",
-      description: "A business task created in your active workspace.",
+      due: action.due || "Today",
+      description: action.description || "A business task created in your active workspace.",
     }
     const updated = { ...state, tasks: [newTask, ...state.tasks] }
     saveSavedState(updated)
@@ -429,7 +440,7 @@ interface ChatMessage {
   text: string
   model?: string
   intent?: string
-  actions?: Array<{ tool?: string; result?: any }>
+  actions?: Array<string | { tool?: string; result?: any }>
   isError?: boolean
 }
 
@@ -566,103 +577,41 @@ function Companion({
       respondDirectly(clean, reply)
       return
     }
-    if (lower.includes("crm") || lower.includes("lead crm") || lower.includes("show leads") || lower.includes("go to leads")) {
-      onNavigate("Revenue", "Lead CRM")
-      const reply = "Navigating to your Lead CRM workspace."
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("pipeline") || lower.includes("deals") || lower.includes("sales pipeline")) {
-      onNavigate("Revenue", "Sales pipeline")
-      const reply = "Showing the Sales Pipeline board."
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("proposals") || lower.includes("invoices") || lower.includes("billing") || lower.includes("upi")) {
-      onNavigate("Revenue", "Proposals & invoices")
-      const reply = "Opening Proposals and Invoices workspace with live UPI QR and UTR validation."
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("approvals") || lower.includes("decisions") || lower.includes("pending approval")) {
-      onNavigate("My Day", "Approvals")
-      const reply = `Opening Approval Centre. You have ${data.approvals.filter((a) => a.status === "Pending").length} pending requests.`
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("priorities") || lower.includes("tasks") || lower.includes("to do") || lower.includes("todo")) {
-      onNavigate("My Day", "My priorities")
-      const reply = `Showing My Priorities. You have ${data.tasks.filter((t) => t.status !== "Done").length} open tasks.`
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("my day") || lower.includes("today") || lower.includes("daily overview") || lower.includes("briefing")) {
-      onNavigate("My Day", "Overview")
-      const reply = "Opening your My Day Command Center."
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("projects") || lower.includes("deliverables")) {
-      onNavigate("Digital World", "Projects")
-      const reply = `Opening Digital World Projects. Active projects: ${data.projects.length}.`
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("clients") || lower.includes("client portfolio")) {
-      onNavigate("Digital World", "Clients")
-      const reply = `Showing Client Portfolio. Total clients: ${data.clients.length}.`
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("settings") || lower.includes("integrations") || lower.includes("api key") || lower.includes("voice settings")) {
-      onNavigate("Execution & Settings", "Integrations")
-      const reply = "Navigating to Execution & Settings -> Integrations."
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("models") || lower.includes("ai models") || lower.includes("groq") || lower.includes("gemini")) {
-      onNavigate("AI Team", "Models")
-      const reply = "Opening AI Team Models workspace."
-      respondDirectly(clean, reply)
-      return
-    }
-
-    // 2. Mock Data Reset and Slate Switching
-    if (lower.includes("reset mock") || lower.includes("clean slate") || lower.includes("wipe data") || lower.includes("clear mock")) {
-      dispatch({ type: "reset-clean" })
-      const reply = "Mock data cleared! You are now in Clean Live Business Mode with a fresh slate."
-      respondDirectly(clean, reply)
-      return
-    }
-    if (lower.includes("load demo") || lower.includes("sample data") || lower.includes("demo mode")) {
-      dispatch({ type: "reset-demo" })
-      const reply = "Loaded sample demo fixtures for agency demonstration."
-      respondDirectly(clean, reply)
-      return
-    }
-
-    // 3. Lead & Contact Query (e.g. "Do we have someone named Mahesh?" or "Checkout lead Mahesh")
-    const leadQueryMatch = lower.match(/(?:do we have|check out|checkout|find|search|is there someone named|tell me about)\s+(?:lead\s+)?([a-z0-9\s]+)/i)
-    if (leadQueryMatch && leadQueryMatch[1]) {
-      const searchTerm = leadQueryMatch[1].replace(/details|lead|please|sir/gi, "").trim()
-      if (searchTerm.length >= 2) {
-        const found = data.leads.find(
-          (l) =>
-            l.contact.toLowerCase().includes(searchTerm) ||
-            l.company.toLowerCase().includes(searchTerm) ||
-            (l.category && l.category.toLowerCase().includes(searchTerm))
-        )
-        if (found) {
-          setSelectedRecord(found.id)
-          onNavigate("Revenue", "Lead details")
-          const reply = `Yes sir. We have ${found.contact} from ${found.company}. Stage is ${found.stage}, potential value is ₹${found.value.toLocaleString("en-IN")}. Opening the record details now.`
-          respondDirectly(clean, reply)
-          return
-        }
+    // 1. Strict explicit navigation commands ONLY (avoid hijacking analytical or operational prompts)
+    const navTargetMap: Array<{ match: RegExp; env: Environment; ws: string; label: string }> = [
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?(?:lead\s+)?crm$/i, env: "Revenue", ws: "Lead CRM", label: "Lead CRM" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?(?:sales\s+)?pipeline$/i, env: "Revenue", ws: "Sales pipeline", label: "Sales Pipeline" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?(?:proposals|invoices|proposals & invoices)$/i, env: "Revenue", ws: "Proposals & invoices", label: "Proposals & Invoices" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?approvals$/i, env: "My Day", ws: "Approvals", label: "Approvals" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?(?:my\s+)?priorities$/i, env: "My Day", ws: "My priorities", label: "My priorities" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?my day$/i, env: "My Day", ws: "Overview", label: "My Day Command Center" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?projects$/i, env: "Digital World", ws: "Projects", label: "Projects" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?clients$/i, env: "Digital World", ws: "Clients", label: "Clients" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?(?:integrations|settings)$/i, env: "Execution & Settings", ws: "Integrations", label: "Integrations" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?(?:models|ai models)$/i, env: "AI Team", ws: "Models", label: "AI Team Models" },
+      { match: /^(?:go to|open|navigate to|take me to|show me)\s+(?:the\s+)?(?:operations|workers)$/i, env: "Execution & Settings", ws: "Operations", label: "Operations" },
+    ]
+    for (const rule of navTargetMap) {
+      if (rule.match.test(lower)) {
+        onNavigate(rule.env, rule.ws)
+        respondDirectly(clean, `Opening ${rule.label}.`)
+        return
       }
     }
 
-    // 4. Otherwise, send to backend intelligence with live context
+    // 2. Explicit slate switching commands ONLY
+    if (/^(?:reset mock data|clean slate|wipe mock data|clear mock data)$/i.test(lower)) {
+      dispatch({ type: "reset-clean" })
+      respondDirectly(clean, "Mock data cleared! You are now in Clean Live Business Mode with a fresh slate.")
+      return
+    }
+    if (/^(?:load demo data|load sample data|enable demo mode)$/i.test(lower)) {
+      dispatch({ type: "reset-demo" })
+      respondDirectly(clean, "Loaded sample demo fixtures for agency demonstration.")
+      return
+    }
+
+    // 3. Send all business, CRM, outreach, approval, agent, and worker prompts to live THALOS intelligence
     sendQuery(clean)
   }
 
@@ -705,9 +654,14 @@ function Companion({
 
       const contextualMessage = `[Screen Context: ${contextSummary.activeScreen} | Leads: ${contextSummary.totalLeads} | Approvals: ${contextSummary.pendingApprovals} | Tasks: ${contextSummary.openTasks}]\nUser query: ${trimmed}`
 
+      const preferredModel = typeof window !== "undefined" ? window.localStorage?.getItem("thalos_preferred_model") : null
+      const preferredProvider = typeof window !== "undefined" ? window.localStorage?.getItem("thalos_preferred_provider") : null
+
       const respData = await chatWithThalos({
         message: contextualMessage,
         session_date: new Date().toISOString().split("T")[0],
+        ...(preferredModel && preferredModel !== "auto" ? { model: preferredModel } : {}),
+        ...(preferredProvider && preferredProvider !== "auto" ? { provider: preferredProvider } : {}),
       })
 
       if (respData.model_used) setActiveModel(respData.model_used)
@@ -1032,6 +986,244 @@ export default function ThalosApp({
   const [authError, setAuthError] = useState("")
   const [isAuthLoading, setIsAuthLoading] = useState(false)
 
+  const hydrateAllFromBackend = async (isActive: () => boolean = () => true) => {
+    const [leadsRes, clientsRes, approvalsRes, invoicesRes, templatesRes, attachmentsRes, campaignsRes, historyRes, followUpsRes, importsRes, tasksRes, projectsRes] = await Promise.allSettled([
+      fetchBackendLeads({ limit: 200 }),
+      fetchBackendClients(),
+      fetchBackendApprovals("pending"),
+      fetchBackendInvoices(),
+      fetchOutreachTemplates(),
+      fetchOutreachAttachments(),
+      fetchOutreachCampaigns(),
+      fetchOutreachHistory(),
+      fetchFollowUps(),
+      fetchBackendLeadImports(),
+      fetchBackendTasks({ limit: 150 }),
+      fetchBackendProjects(),
+    ])
+
+    if (!isActive()) return
+
+    const updates: Partial<DemoState> = {}
+
+    if (leadsRes.status === "fulfilled" && Array.isArray(leadsRes.value?.leads) && leadsRes.value.leads.length > 0) {
+      updates.leads = leadsRes.value.leads.map((l: any) => ({
+        id: l.id,
+        company: l.company || l.name,
+        contact: l.contact_name || l.name,
+        source: l.source || "Website",
+        stage: l.stage || "New",
+        priority: l.priority || "medium",
+        value: Number(l.estimated_value || l.expected_value || l.value || 0),
+        phone: l.phone,
+        whatsappNumber: l.whatsapp_number || l.phone,
+        email: l.email,
+        website: l.website,
+        city: l.location || l.city,
+        category: l.industry || l.category,
+        tier: l.tier || "B",
+        fitScore: l.score,
+        triageReasons: Array.isArray(l.triage_reasons) ? l.triage_reasons : undefined,
+        tags: Array.isArray(l.tags) ? l.tags : [],
+        notes: l.notes,
+        lastContactedAt: l.last_contacted_at,
+        nextFollowUpDate: l.follow_up_date,
+        nextAction: l.next_action,
+        lastOutreachStatus: l.last_outreach_status,
+        lastResponseStatus: l.last_response_status,
+        created: l.created_at,
+        updated: l.updated_at,
+      }))
+    }
+
+    if (templatesRes.status === "fulfilled" && Array.isArray(templatesRes.value?.templates) && templatesRes.value.templates.length > 0) {
+      updates.messageTemplates = templatesRes.value.templates.map((t: any) => ({
+        id: t.id,
+        name: t.name,
+        category: t.category,
+        channel: t.channel,
+        subject: t.subject,
+        body: t.body,
+        variables: t.variables || [],
+        isSystem: Boolean(t.is_system),
+      }))
+    }
+
+    if (attachmentsRes.status === "fulfilled" && Array.isArray(attachmentsRes.value?.attachments) && attachmentsRes.value.attachments.length > 0) {
+      updates.outreachAttachments = attachmentsRes.value.attachments.map((a: any) => ({
+        id: a.id,
+        originalFilename: a.original_filename,
+        mimeType: a.mime_type,
+        fileSizeBytes: Number(a.file_size_bytes || 0),
+        category: a.category || "flyer",
+        previewUrl: a.signed_url || a.public_url || buildApiUrl(`/api/outreach/attachments/${a.id}/file`),
+        createdAt: a.created_at,
+      }))
+    }
+
+    if (campaignsRes.status === "fulfilled" && Array.isArray(campaignsRes.value?.campaigns) && campaignsRes.value.campaigns.length > 0) {
+      updates.campaigns = campaignsRes.value.campaigns.map((c: any) => ({
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        agentId: `agent-${c.agent_id || "hunter"}`,
+        status: c.status || "draft",
+        leadIds: [],
+        channel: c.channel || "whatsapp",
+        templateId: c.template_id,
+        attachmentId: c.attachment_id,
+        recipientCount: c.recipient_count || 0,
+        scheduledFor: c.scheduled_for,
+        createdAt: c.created_at,
+      }))
+    }
+
+    if (historyRes.status === "fulfilled" && Array.isArray(historyRes.value?.history) && historyRes.value.history.length > 0) {
+      updates.outreachMessages = historyRes.value.history.map((m: any) => ({
+        id: m.id,
+        campaignId: m.campaign_id,
+        leadId: m.lead_id,
+        templateId: m.template_id,
+        attachmentId: m.attachment_id,
+        channel: m.channel || "whatsapp",
+        recipientPhone: m.recipient_phone,
+        recipientEmail: m.recipient_email,
+        subject: m.subject,
+        rawBody: m.raw_body,
+        renderedBody: m.rendered_body,
+        missingVariables: m.missing_variables || [],
+        status: m.status,
+        approvalId: m.approval_id,
+        waLink: m.wa_link,
+        scheduledFor: m.scheduled_for,
+        openedAt: m.opened_at,
+        manualSentAt: m.manual_sent_at,
+        deliveryStatus: m.delivery_status || "not_sent",
+        responseStatus: m.response_status || "none",
+        responseText: m.response_text,
+        respondedAt: m.responded_at,
+        nextAction: m.next_action,
+        createdAt: m.created_at,
+        updatedAt: m.updated_at,
+      }))
+    }
+
+    if (followUpsRes.status === "fulfilled" && Array.isArray(followUpsRes.value?.follow_ups) && followUpsRes.value.follow_ups.length > 0) {
+      updates.followUps = followUpsRes.value.follow_ups.map((f: any) => ({
+        id: f.id,
+        entityType: f.entity_type,
+        entityId: f.entity_id,
+        dueDate: f.due_date,
+        dueTime: f.due_time,
+        reminderNote: f.reminder_note,
+        reason: f.reason,
+        priority: f.priority || "medium",
+        status: f.is_overdue ? "overdue" : f.status,
+        previousCommunicationId: f.previous_communication_id,
+        nextAction: f.next_action,
+        assignedAgent: f.assigned_agent,
+        taskId: f.task_id,
+        completedAt: f.completed_at,
+        createdAt: f.created_at,
+      }))
+    }
+
+    if (importsRes.status === "fulfilled" && Array.isArray(importsRes.value?.imports) && importsRes.value.imports.length > 0) {
+      updates.leadImports = importsRes.value.imports.map((imp: any) => ({
+        id: imp.id,
+        filename: imp.filename,
+        fileFormat: imp.file_format,
+        totalRows: imp.total_rows,
+        importedCount: imp.imported_count,
+        duplicateCount: imp.duplicate_count,
+        invalidCount: imp.invalid_count,
+        status: imp.status,
+        createdAt: imp.created_at,
+      }))
+    }
+
+    if (clientsRes.status === "fulfilled" && Array.isArray(clientsRes.value?.clients) && clientsRes.value.clients.length > 0) {
+      updates.clients = clientsRes.value.clients.map((c: any) => ({
+        id: c.id,
+        name: c.business_name || c.name,
+        industry: c.industry || "General",
+        health: (c.health_score ?? 80) > 70 ? "On track" : "Needs attention",
+        phone: c.phone,
+        email: c.email,
+      }))
+    }
+
+    if (approvalsRes.status === "fulfilled" && Array.isArray(approvalsRes.value?.approvals) && approvalsRes.value.approvals.length > 0) {
+      updates.approvals = approvalsRes.value.approvals.map((a: any) => {
+        const rawAgent = String(a.agent || a.agent_id || "operator")
+        const normalizedAgentId = rawAgent.startsWith("agent-") ? rawAgent : `agent-${rawAgent}`
+        return {
+          id: a.id,
+          title: a.target_name || a.description || a.action || a.action_type || "Approval Request",
+          agentId: normalizedAgentId,
+          action: a.action || a.action_type || a.description || "Execute Action",
+          reason: a.reason || a.description || "Autonomous agent requested action",
+          impact: a.impact || (a.target_entity_type ? `Target: ${a.target_entity_type}` : "Business execution"),
+          risk: a.risk_level || "medium",
+          context: typeof a.payload === "string" ? a.payload : JSON.stringify(a.payload || {}),
+          status: a.status === "pending" ? "Pending" : a.status === "approved" || a.status === "completed" ? "Approved" : "Rejected",
+          created: a.created_at ? new Date(a.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+        }
+      })
+    }
+
+    if (invoicesRes.status === "fulfilled" && Array.isArray(invoicesRes.value?.invoices) && invoicesRes.value.invoices.length > 0) {
+      updates.invoices = invoicesRes.value.invoices.map((i: any) => ({
+        id: i.id,
+        number: i.invoice_number || i.id.slice(0, 8),
+        clientId: i.client_id,
+        amount: Number(i.total ?? i.total_amount ?? 0),
+        status: i.status,
+        due: i.due_date || "Due on receipt",
+        advanceReceived: i.status === "paid",
+      }))
+    }
+
+    if (projectsRes.status === "fulfilled" && Array.isArray(projectsRes.value?.projects) && projectsRes.value.projects.length > 0) {
+      updates.projects = projectsRes.value.projects.map((p: any) => ({
+        id: p.id,
+        name: p.name,
+        clientId: p.client_id,
+        status: p.status === "completed" ? "Complete" : p.status === "at_risk" ? "At risk" : "Active",
+        due: p.due_date || "Ongoing",
+        milestone: Array.isArray(p.milestones) && p.milestones[0] ? String(p.milestones[0]) : (p.description || "Delivery"),
+        taskIds: [],
+      }))
+    }
+
+    if (tasksRes.status === "fulfilled" && Array.isArray(tasksRes.value?.tasks) && tasksRes.value.tasks.length > 0) {
+      const dbToUiTaskStatus: Record<string, TaskStatus> = {
+        todo: "Open",
+        in_progress: "In progress",
+        review: "In progress",
+        blocked: "Blocked",
+        completed: "Done",
+      }
+      updates.tasks = tasksRes.value.tasks.map((t: any) => ({
+        id: t.id,
+        title: t.title,
+        projectId: t.project_id || "",
+        agentId: "agent-chief",
+        assignee: t.assigned_to || "You",
+        priority: t.priority === "high" || t.priority === "urgent" ? "Urgent" : "Normal",
+        status: dbToUiTaskStatus[t.status] || "Open",
+        due: t.due_date || "Today",
+        description: t.description || "",
+      }))
+    }
+
+    if (Object.keys(updates).length > 0) {
+      dispatch({ type: "merge-backend-data", updates })
+    }
+    const anyFulfilled = [leadsRes, clientsRes, approvalsRes, invoicesRes].some((r) => r.status === "fulfilled")
+    if (anyFulfilled) setIsLiveConnected(true)
+  }
+
   // Auto-connect and sync backend live data on mount
   useEffect(() => {
     let mounted = true
@@ -1048,201 +1240,8 @@ export default function ThalosApp({
             // Require explicit PIN entry if custom PIN configured
           }
         }
-
-        const [leadsRes, clientsRes, approvalsRes, invoicesRes, templatesRes, attachmentsRes, campaignsRes, historyRes, followUpsRes, importsRes] = await Promise.allSettled([
-          fetchBackendLeads({ limit: 200 }),
-          fetchBackendClients(),
-          fetchBackendApprovals("pending"),
-          fetchBackendInvoices(),
-          fetchOutreachTemplates(),
-          fetchOutreachAttachments(),
-          fetchOutreachCampaigns(),
-          fetchOutreachHistory(),
-          fetchFollowUps(),
-          fetchBackendLeadImports(),
-        ])
-
-        if (!mounted) return
-
-        const updates: Partial<DemoState> = {}
-
-        if (leadsRes.status === "fulfilled" && Array.isArray(leadsRes.value?.leads) && leadsRes.value.leads.length > 0) {
-          updates.leads = leadsRes.value.leads.map((l: any) => ({
-            id: l.id,
-            company: l.company || l.name,
-            contact: l.contact_name || l.name,
-            source: l.source || "Website",
-            stage: l.stage || "New",
-            priority: l.priority || "medium",
-            value: Number(l.estimated_value || l.expected_value || l.value || 0),
-            phone: l.phone,
-            whatsappNumber: l.whatsapp_number || l.phone,
-            email: l.email,
-            website: l.website,
-            city: l.location || l.city,
-            category: l.industry || l.category,
-            tier: l.tier || "B",
-            fitScore: l.score,
-            triageReasons: Array.isArray(l.triage_reasons) ? l.triage_reasons : undefined,
-            tags: Array.isArray(l.tags) ? l.tags : [],
-            notes: l.notes,
-            lastContactedAt: l.last_contacted_at,
-            nextFollowUpDate: l.follow_up_date,
-            nextAction: l.next_action,
-            lastOutreachStatus: l.last_outreach_status,
-            lastResponseStatus: l.last_response_status,
-            created: l.created_at,
-            updated: l.updated_at,
-          }))
-        }
-
-        if (templatesRes.status === "fulfilled" && Array.isArray(templatesRes.value?.templates) && templatesRes.value.templates.length > 0) {
-          updates.messageTemplates = templatesRes.value.templates.map((t: any) => ({
-            id: t.id,
-            name: t.name,
-            category: t.category,
-            channel: t.channel,
-            subject: t.subject,
-            body: t.body,
-            variables: t.variables || [],
-            isSystem: Boolean(t.is_system),
-          }))
-        }
-
-        if (attachmentsRes.status === "fulfilled" && Array.isArray(attachmentsRes.value?.attachments) && attachmentsRes.value.attachments.length > 0) {
-          updates.outreachAttachments = attachmentsRes.value.attachments.map((a: any) => ({
-            id: a.id,
-            originalFilename: a.original_filename,
-            mimeType: a.mime_type,
-            fileSizeBytes: Number(a.file_size_bytes || 0),
-            category: a.category || "flyer",
-            previewUrl: `/api/outreach/attachments/${a.id}/file`,
-            createdAt: a.created_at,
-          }))
-        }
-
-        if (campaignsRes.status === "fulfilled" && Array.isArray(campaignsRes.value?.campaigns) && campaignsRes.value.campaigns.length > 0) {
-          updates.campaigns = campaignsRes.value.campaigns.map((c: any) => ({
-            id: c.id,
-            name: c.name,
-            description: c.description,
-            agentId: `agent-${c.agent_id || "hunter"}`,
-            status: c.status || "draft",
-            leadIds: [],
-            channel: c.channel || "whatsapp",
-            templateId: c.template_id,
-            attachmentId: c.attachment_id,
-            recipientCount: c.recipient_count || 0,
-            scheduledFor: c.scheduled_for,
-            createdAt: c.created_at,
-          }))
-        }
-
-        if (historyRes.status === "fulfilled" && Array.isArray(historyRes.value?.history) && historyRes.value.history.length > 0) {
-          updates.outreachMessages = historyRes.value.history.map((m: any) => ({
-            id: m.id,
-            campaignId: m.campaign_id,
-            leadId: m.lead_id,
-            templateId: m.template_id,
-            attachmentId: m.attachment_id,
-            channel: m.channel || "whatsapp",
-            recipientPhone: m.recipient_phone,
-            recipientEmail: m.recipient_email,
-            subject: m.subject,
-            rawBody: m.raw_body,
-            renderedBody: m.rendered_body,
-            missingVariables: m.missing_variables || [],
-            status: m.status,
-            approvalId: m.approval_id,
-            waLink: m.wa_link,
-            scheduledFor: m.scheduled_for,
-            openedAt: m.opened_at,
-            manualSentAt: m.manual_sent_at,
-            deliveryStatus: m.delivery_status || "not_sent",
-            responseStatus: m.response_status || "none",
-            responseText: m.response_text,
-            respondedAt: m.responded_at,
-            nextAction: m.next_action,
-            createdAt: m.created_at,
-            updatedAt: m.updated_at,
-          }))
-        }
-
-        if (followUpsRes.status === "fulfilled" && Array.isArray(followUpsRes.value?.follow_ups) && followUpsRes.value.follow_ups.length > 0) {
-          updates.followUps = followUpsRes.value.follow_ups.map((f: any) => ({
-            id: f.id,
-            entityType: f.entity_type,
-            entityId: f.entity_id,
-            dueDate: f.due_date,
-            dueTime: f.due_time,
-            reminderNote: f.reminder_note,
-            reason: f.reason,
-            priority: f.priority || "medium",
-            status: f.is_overdue ? "overdue" : f.status,
-            previousCommunicationId: f.previous_communication_id,
-            nextAction: f.next_action,
-            assignedAgent: f.assigned_agent,
-            taskId: f.task_id,
-            completedAt: f.completed_at,
-            createdAt: f.created_at,
-          }))
-        }
-
-        if (importsRes.status === "fulfilled" && Array.isArray(importsRes.value?.imports) && importsRes.value.imports.length > 0) {
-          updates.leadImports = importsRes.value.imports.map((imp: any) => ({
-            id: imp.id,
-            filename: imp.filename,
-            fileFormat: imp.file_format,
-            totalRows: imp.total_rows,
-            importedCount: imp.imported_count,
-            duplicateCount: imp.duplicate_count,
-            invalidCount: imp.invalid_count,
-            status: imp.status,
-            createdAt: imp.created_at,
-          }))
-        }
-
-        if (clientsRes.status === "fulfilled" && Array.isArray(clientsRes.value?.clients) && clientsRes.value.clients.length > 0) {
-          updates.clients = clientsRes.value.clients.map((c: any) => ({
-            id: c.id,
-            name: c.business_name || c.name,
-            industry: c.industry || "General",
-            health: (c.health_score ?? 80) > 70 ? "On track" : "Needs attention",
-            phone: c.phone,
-            email: c.email,
-          }))
-        }
-
-        if (approvalsRes.status === "fulfilled" && Array.isArray(approvalsRes.value?.approvals) && approvalsRes.value.approvals.length > 0) {
-          updates.approvals = approvalsRes.value.approvals.map((a: any) => ({
-            id: a.id,
-            title: a.description || a.action_type,
-            agentId: `agent-${a.agent_id || "operator"}`,
-            action: a.action_type,
-            reason: a.reason || "Autonomous agent requested action",
-            impact: a.impact || "Business execution",
-            risk: a.risk_level || "Medium",
-            context: JSON.stringify(a.payload || {}),
-            status: a.status === "pending" ? "Pending" : a.status === "approved" ? "Approved" : "Rejected",
-            created: new Date(a.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          }))
-        }
-
-        if (invoicesRes.status === "fulfilled" && Array.isArray(invoicesRes.value?.invoices) && invoicesRes.value.invoices.length > 0) {
-          updates.invoices = invoicesRes.value.invoices.map((i: any) => ({
-            id: i.id,
-            number: i.invoice_number || i.id.slice(0, 8),
-            clientId: i.client_id,
-            amount: Number(i.total_amount || 0),
-            status: i.status,
-            due: i.due_date || "Due on receipt",
-            advanceReceived: i.status === "paid",
-          }))
-        }
-
-        if (Object.keys(updates).length > 0) {
-          dispatch({ type: "merge-backend-data", updates })
-          setIsLiveConnected(true)
+        if (token) {
+          await hydrateAllFromBackend(() => mounted)
         }
       } catch (e) {
         console.warn("Backend live sync offline or unauthenticated:", e)
@@ -1269,27 +1268,7 @@ export default function ThalosApp({
       setPinModalOpen(false)
       setPinInput("")
       setIsLiveConnected(true)
-      // Trigger sync
-      const [leadsRes, clientsRes, approvalsRes, invoicesRes] = await Promise.allSettled([
-        fetchBackendLeads(),
-        fetchBackendClients(),
-        fetchBackendApprovals("pending"),
-        fetchBackendInvoices(),
-      ])
-      const updates: Partial<DemoState> = {}
-      if (leadsRes.status === "fulfilled" && Array.isArray(leadsRes.value?.leads) && leadsRes.value.leads.length > 0) {
-        updates.leads = leadsRes.value.leads.map((l: any) => ({
-          id: l.id,
-          company: l.company || l.name,
-          contact: l.contact_name || l.name,
-          source: l.source || "Website",
-          stage: l.stage || "New",
-          value: Number(l.expected_value || l.value || 0),
-        }))
-      }
-      if (Object.keys(updates).length > 0) {
-        dispatch({ type: "merge-backend-data", updates })
-      }
+      await hydrateAllFromBackend()
     } catch (err: any) {
       setAuthError(err.message || "Failed to authenticate PIN")
     } finally {
@@ -1618,8 +1597,26 @@ export default function ThalosApp({
             data={data}
             selectedRecord={selectedRecord}
             onSelectRecord={setSelectedRecord}
-            onTask={(id, status) => dispatch({ type: "task", id, status })}
-            onEditTask={(id, title) => dispatch({ type: "edit-task", id, title })}
+            onTask={async (id, status) => {
+              dispatch({ type: "task", id, status })
+              try {
+                if (/^[0-9a-f-]{36}$/i.test(id)) {
+                  await updateBackendTask(id, { status })
+                }
+              } catch (e) {
+                console.warn("Backend task status update notice:", e)
+              }
+            }}
+            onEditTask={async (id, title) => {
+              dispatch({ type: "edit-task", id, title })
+              try {
+                if (/^[0-9a-f-]{36}$/i.test(id)) {
+                  await updateBackendTask(id, { title })
+                }
+              } catch (e) {
+                console.warn("Backend task title update notice:", e)
+              }
+            }}
             onApproval={async (id, status) => {
               dispatch({ type: "approval", id, status })
               try {
@@ -1633,54 +1630,51 @@ export default function ThalosApp({
               }
             }}
             onOperation={(id, status) => dispatch({ type: "operation", id, status })}
-            onCreateTask={(title) => dispatch({ type: "create-task", title })}
-            onNavigate={navigate}
-            onImportLeads={async (newLeads) => {
-              dispatch({ type: "import-leads", leads: newLeads })
-              for (const l of newLeads) {
-                try {
-                  await createBackendLead({
-                    name: l.company || l.name,
-                    contact_name: l.contact,
-                    phone: l.phone,
-                    whatsapp_number: l.whatsappNumber || l.phone,
-                    email: l.email || undefined,
-                    website: l.website || undefined,
-                    industry: l.category,
-                    location: l.city,
-                    source: l.source || "import",
-                    priority: l.priority || "medium",
-                    estimated_value: l.value,
-                    tags: l.tags || [],
-                    notes: l.notes,
-                  })
-                } catch {}
-              }
-            }}
-            onCreateLead={async (newLead) => {
-              dispatch({ type: "create-lead", lead: newLead })
+            onCreateTask={async (title) => {
               try {
-                const res = await createBackendLead({
-                  name: newLead.company || newLead.name,
-                  contact_name: newLead.contact,
-                  phone: newLead.phone,
-                  whatsapp_number: newLead.whatsappNumber || newLead.phone,
-                  email: newLead.email || undefined,
-                  website: newLead.website || undefined,
-                  industry: newLead.category,
-                  location: newLead.city,
-                  source: newLead.source || "manual",
-                  priority: newLead.priority || "medium",
-                  estimated_value: newLead.value,
-                  tags: newLead.tags || [],
-                  notes: newLead.notes,
-                })
-                if (res?.lead?.id && res.lead.id !== newLead.id) {
-                  dispatch({ type: "update-lead", id: newLead.id, updates: { id: res.lead.id } })
+                const res = await createBackendTask({ title })
+                if (res?.task?.id) {
+                  dispatch({
+                    type: "create-task",
+                    id: res.task.id,
+                    title: res.task.title,
+                    projectId: res.task.project_id || "",
+                    description: res.task.description || "",
+                  })
+                  return
                 }
               } catch (e) {
-                console.warn("Backend lead create notice:", e)
+                console.warn("Backend task create notice:", e)
               }
+              dispatch({ type: "create-task", title })
+            }}
+            onNavigate={navigate}
+            onImportLeads={async (importedLeads) => {
+              // Imported leads already come from POST /api/leads/import with canonical server UUIDs;
+              // do not loop createBackendLead() and cause duplicate submissions.
+              dispatch({ type: "import-leads", leads: importedLeads })
+            }}
+            onCreateLead={async (newLead) => {
+              const res = await createBackendLead({
+                name: newLead.company || newLead.name,
+                contact_name: newLead.contact,
+                phone: newLead.phone,
+                whatsapp_number: newLead.whatsappNumber || newLead.phone,
+                email: newLead.email || undefined,
+                website: newLead.website || undefined,
+                industry: newLead.category,
+                location: newLead.city,
+                source: newLead.source || "manual",
+                priority: newLead.priority || "medium",
+                estimated_value: newLead.value,
+                tags: newLead.tags || [],
+                notes: newLead.notes,
+              })
+              const persistedLead = res?.lead?.id
+                ? { ...newLead, id: res.lead.id, created: res.lead.created_at || newLead.created }
+                : newLead
+              dispatch({ type: "create-lead", lead: persistedLead })
+              return persistedLead
             }}
             onUpdateLead={async (id, updates) => {
               dispatch({ type: "update-lead", id, updates })

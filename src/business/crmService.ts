@@ -932,13 +932,21 @@ export class CrmService {
       leadOrigin = lead as LeadEntity | null;
     }
 
-    const [projectsRes, tasksRes, proposalsRes, invoicesRes, paymentsRes] = await Promise.all([
+    const [projectsRes, tasksDirectRes, proposalsRes, invoicesRes, paymentsRes] = await Promise.all([
       supabase.from('projects').select('*').eq('client_id', clientId),
       supabase.from('tasks').select('*').eq('client_id', clientId),
       supabase.from('proposals').select('*').eq('client_id', clientId),
       supabase.from('invoices').select('*').eq('client_id', clientId),
       supabase.from('payments').select('amount, invoice_id'),
     ]);
+
+    const projects = (projectsRes.data ?? []) as ProjectEntity[];
+    let tasksData = (tasksDirectRes.data ?? []) as TaskEntity[];
+    if (tasksDirectRes.error && projects.length > 0) {
+      const projectIds = projects.map((p) => p.id).filter(Boolean);
+      const { data: byProject } = await supabase.from('tasks').select('*').in('project_id', projectIds);
+      tasksData = (byProject ?? []) as TaskEntity[];
+    }
 
     const invoices = (invoicesRes.data ?? []) as Array<{ id: string; total: number; balance_due: number; status: string }>;
     const totalInvoiced = invoices.reduce((sum, inv) => sum + (Number(inv.total) || 0), 0);
@@ -952,8 +960,8 @@ export class CrmService {
     return {
       client: client as ClientEntity,
       lead_origin: leadOrigin,
-      projects: (projectsRes.data ?? []) as ProjectEntity[],
-      tasks: (tasksRes.data ?? []) as TaskEntity[],
+      projects,
+      tasks: tasksData,
       proposals: proposalsRes.data ?? [],
       invoices,
       total_invoiced: Math.round(totalInvoiced * 100) / 100,

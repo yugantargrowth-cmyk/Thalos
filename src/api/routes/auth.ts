@@ -1,10 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { body, validationResult } from 'express-validator';
 import bcrypt from 'bcrypt';
-import { issueToken } from '../middleware/auth.js';
+import { issueToken, requireAuth } from '../middleware/auth.js';
 import { authLimiter } from '../middleware/rateLimit.js';
-import { requireAuth } from '../middleware/auth.js';
-import { config } from '../../lib/config.js';
+import { config, DEFAULT_DEV_PIN_HASH } from '../../lib/config.js';
 import { audit } from '../../lib/audit.js';
 
 // bcrypt is not in package.json yet — using node's crypto for PIN comparison
@@ -88,6 +87,20 @@ router.post('/refresh', requireAuth, async (req: Request, res: Response): Promis
  */
 router.get('/me', requireAuth, (req: Request, res: Response): void => {
   res.json({ sub: req.auth!.sub, role: req.auth!.role });
+});
+
+/**
+ * GET /api/auth/status
+ * Unauthenticated auth readiness check (never reveals secrets or PIN hash).
+ */
+router.get('/status', (_req: Request, res: Response): void => {
+  const pinConfigured = Boolean(config.auth.ownerPinHash);
+  res.json({
+    configured: pinConfigured,
+    requiresAuth: true,
+    usingDefaultPin: config.auth.ownerPinHash === DEFAULT_DEV_PIN_HASH,
+    tokenExpirySeconds: config.auth.tokenExpirySeconds,
+  });
 });
 
 export default router;

@@ -21,7 +21,8 @@ import {
 import {
   uploadBackendDocument, searchBackendKnowledge, fetchBackendDocuments,
   fetchBackendQueue, apiFetch, fetchBackendTools, fetchModelsCatalogue,
-  testBackendIntegration, saveBackendSettings, fetchIntegrationsStatus
+  testBackendIntegration, saveBackendSettings, fetchIntegrationsStatus, buildApiUrl,
+  getDailyBrief, fetchBackendAgents, delegateToBackendAgent, fetchBackendWorkers, controlBackendWorker
 } from "@/lib/api"
 import {
   LeadCrmWorkspace,
@@ -70,6 +71,55 @@ const Heading = ({ eyebrow, title, detail, action }: { eyebrow: string; title: s
   </div>
 )
 const AgentName = ({ data, id }: { data: DemoState; id: string }) => data.agents.find((a) => a.id === id)?.name ?? "Unassigned"
+
+function OverviewDailyBriefCard() {
+  const [brief, setBrief] = useState<any>(null)
+  const [loading, setLoading] = useState(false)
+  const [errorMsg, setErrorMsg] = useState("")
+
+  const loadBrief = async (refresh = false) => {
+    setLoading(true)
+    setErrorMsg("")
+    try {
+      const res = await getDailyBrief(refresh)
+      setBrief(res?.brief ?? null)
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Unable to fetch daily executive brief")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadBrief(false)
+  }, [])
+
+  const content = typeof brief === "string" ? brief : brief?.content
+  const modelUsed = typeof brief === "object" && brief ? brief.model_used : undefined
+
+  return (
+    <Card>
+      <div className="card-title">
+        <div>
+          <span className="eyebrow">MORNING INTELLIGENCE BRIEF</span>
+          <h3>Executive Summary {modelUsed && modelUsed !== "none" ? `· ${modelUsed}` : ""}</h3>
+        </div>
+        <button type="button" className="secondary-action" onClick={() => loadBrief(true)} disabled={loading}>
+          <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> {loading ? "Generating..." : "Refresh Brief"}
+        </button>
+      </div>
+      {errorMsg && <p style={{ fontSize: "12px", color: "#fb7185", margin: "6px 0 0" }}>{errorMsg}</p>}
+      {!errorMsg && content && (
+        <p style={{ fontSize: "13px", lineHeight: 1.55, color: "#cbd5e1", whiteSpace: "pre-wrap", margin: "6px 0 0" }}>{content}</p>
+      )}
+      {!errorMsg && !content && !loading && (
+        <p style={{ fontSize: "12px", color: "#8daab9", margin: "6px 0 0" }}>
+          Connect an AI provider (Groq/Gemini) on Integrations to generate your daily executive brief.
+        </p>
+      )}
+    </Card>
+  )
+}
 
 export function WorkspaceContent(props: Props) {
   const { environment, workspace, data } = props
@@ -309,6 +359,8 @@ export function WorkspaceContent(props: Props) {
             {pendingApprovals.length === 0 && <Empty text="No decisions waiting. Safety gate is clear." />}
           </Card>
         </div>
+
+        <OverviewDailyBriefCard />
       </div>
     )
   }
@@ -647,6 +699,9 @@ function ApprovalCard({ approval, data, onApproval }: { approval: Approval; data
 function OperationsPage({ data, onOperation }: { data: DemoState; onOperation: Props["onOperation"] }) {
   const [tab, setTab] = useState("Live")
   const [queueMetrics, setQueueMetrics] = useState<any>(null)
+  const [workerTelemetry, setWorkerTelemetry] = useState<{ worker?: any; schedules?: any[] }>({})
+  const [workerBusy, setWorkerBusy] = useState(false)
+  const [workerNotice, setWorkerNotice] = useState("")
   const [isRetrying, setIsRetrying] = useState(false)
   const [retryNotice, setRetryNotice] = useState("")
 
@@ -654,6 +709,9 @@ function OperationsPage({ data, onOperation }: { data: DemoState; onOperation: P
     fetchBackendQueue()
       .then((res) => setQueueMetrics(res.queue))
       .catch((e) => console.warn("Queue telemetry notice:", e))
+    fetchBackendWorkers()
+      .then((res) => setWorkerTelemetry({ worker: res.worker, schedules: res.schedules }))
+      .catch(() => {})
   }
 
   useEffect(() => {
@@ -661,6 +719,25 @@ function OperationsPage({ data, onOperation }: { data: DemoState; onOperation: P
     const timer = setInterval(loadQueue, 5000)
     return () => clearInterval(timer)
   }, [])
+
+  const handleWorkerControl = async (
+    action: "start" | "stop" | "restart" | "trigger_job" | "pause_job" | "resume_job",
+    jobType?: string
+  ) => {
+    setWorkerBusy(true)
+    setWorkerNotice("")
+    try {
+      const res = await controlBackendWorker(action, jobType)
+      setWorkerTelemetry({ worker: res.worker, schedules: res.schedules })
+      setWorkerNotice(
+        jobType ? `Executed '${action}' on ${jobType}.` : `Worker command '${action}' completed (running=${Boolean(res.worker?.running)}).`
+      )
+    } catch (err: any) {
+      setWorkerNotice(err?.message || "Worker control action failed")
+    } finally {
+      setWorkerBusy(false)
+    }
+  }
 
   const handleRetryDeadLetter = async () => {
     setIsRetrying(true)
@@ -691,25 +768,27 @@ function OperationsPage({ data, onOperation }: { data: DemoState; onOperation: P
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "8px", marginBottom: "12px" }}>
         <div style={{ background: "rgba(255,255,255,0.03)", padding: "12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.07)" }}>
           <div style={{ fontSize: "11px", color: "#8daab9" }}>QUEUED JOBS</div>
-          <div style={{ fontSize: "20px", fontWeight: 700, color: "#fff", marginTop: "4px" }}>{queueMetrics?.queued ?? 0}</div>
+          <div style={{ fontSize: "20px", fontWeight: 700, color: "#fff", marginTop: "4px" }}>{queueMetrics?.breakdown?.queued ?? queueMetrics?.queued ?? 0}</div>
         </div>
         <div style={{ background: "rgba(255,255,255,0.03)", padding: "12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.07)" }}>
           <div style={{ fontSize: "11px", color: "#8daab9" }}>RUNNING / CLAIMED</div>
-          <div style={{ fontSize: "20px", fontWeight: 700, color: "#54d9c7", marginTop: "4px" }}>{(queueMetrics?.running ?? 0) + (queueMetrics?.claimed ?? 0)}</div>
+          <div style={{ fontSize: "20px", fontWeight: 700, color: "#54d9c7", marginTop: "4px" }}>
+            {(queueMetrics?.breakdown?.running ?? queueMetrics?.running ?? 0) + (queueMetrics?.breakdown?.claimed ?? queueMetrics?.claimed ?? 0)}
+          </div>
         </div>
         <div style={{ background: "rgba(255,255,255,0.03)", padding: "12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.07)" }}>
           <div style={{ fontSize: "11px", color: "#8daab9" }}>COMPLETED</div>
-          <div style={{ fontSize: "20px", fontWeight: 700, color: "#54d9e8", marginTop: "4px" }}>{queueMetrics?.completed ?? 0}</div>
+          <div style={{ fontSize: "20px", fontWeight: 700, color: "#54d9e8", marginTop: "4px" }}>{queueMetrics?.breakdown?.completed ?? queueMetrics?.completed ?? 0}</div>
         </div>
         <div style={{ background: "rgba(255,255,255,0.03)", padding: "12px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.07)" }}>
           <div style={{ fontSize: "11px", color: "#8daab9" }}>DEAD LETTER</div>
-          <div style={{ fontSize: "20px", fontWeight: 700, color: (queueMetrics?.dead_letter ?? 0) > 0 ? "#f87171" : "#8daab9", marginTop: "4px" }}>{queueMetrics?.dead_letter ?? 0}</div>
+          <div style={{ fontSize: "20px", fontWeight: 700, color: (queueMetrics?.breakdown?.dead_letter ?? queueMetrics?.dead_letter ?? 0) > 0 ? "#f87171" : "#8daab9", marginTop: "4px" }}>{queueMetrics?.breakdown?.dead_letter ?? queueMetrics?.dead_letter ?? 0}</div>
         </div>
       </div>
 
-      {(queueMetrics?.dead_letter ?? 0) > 0 && (
+      {(queueMetrics?.breakdown?.dead_letter ?? queueMetrics?.dead_letter ?? 0) > 0 && (
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "rgba(248,113,113,0.1)", border: "1px solid rgba(248,113,113,0.3)", padding: "10px 14px", borderRadius: "8px", marginBottom: "12px" }}>
-          <span style={{ fontSize: "12px", color: "#fca5a5" }}>{queueMetrics?.dead_letter} job(s) in dead-letter queue.</span>
+          <span style={{ fontSize: "12px", color: "#fca5a5" }}>{queueMetrics?.breakdown?.dead_letter ?? queueMetrics?.dead_letter ?? 0} job(s) in dead-letter queue.</span>
           <button
             onClick={handleRetryDeadLetter}
             disabled={isRetrying}
@@ -720,6 +799,62 @@ function OperationsPage({ data, onOperation }: { data: DemoState; onOperation: P
         </div>
       )}
       {retryNotice && <div style={{ fontSize: "12px", color: "#54d9c7", marginBottom: "10px" }}>{retryNotice}</div>}
+
+      {/* Controlled Background Worker & Scheduled Jobs */}
+      <Card>
+        <div className="card-title">
+          <div>
+            <span className="eyebrow">BACKGROUND WORKER & CRON AUTOMATIONS</span>
+            <h3>
+              {workerTelemetry.worker?.running ? "Worker Running" : "Worker Standby"}
+              {workerTelemetry.worker?.workerId ? ` · ${workerTelemetry.worker.workerId}` : ""}
+            </h3>
+          </div>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            <button type="button" className="secondary-action" disabled={workerBusy} onClick={() => handleWorkerControl("start")}>
+              Start
+            </button>
+            <button type="button" className="secondary-action" disabled={workerBusy} onClick={() => handleWorkerControl("restart")}>
+              Restart
+            </button>
+            <button type="button" className="danger-action" disabled={workerBusy} onClick={() => handleWorkerControl("stop")}>
+              Stop
+            </button>
+          </div>
+        </div>
+        {workerNotice && <div style={{ fontSize: "11px", color: "#54d9c7", marginBottom: "8px" }}>{workerNotice}</div>}
+        <div style={{ display: "grid", gap: "6px" }}>
+          {(workerTelemetry.schedules || []).map((s: any) => (
+            <div key={s.job_type} className="linked-row static-row">
+              <span>
+                <b>{s.job_type}</b>
+                <small>
+                  Cron: {s.cron_expression} · {s.enabled ? "Enabled" : "Paused"} · Last: {s.last_status || "idle"}
+                  {s.last_run_at ? ` (${new Date(s.last_run_at).toLocaleTimeString()})` : ""}
+                </small>
+              </span>
+              <div style={{ display: "flex", gap: "6px" }}>
+                <button
+                  type="button"
+                  className="secondary-action"
+                  disabled={workerBusy}
+                  onClick={() => handleWorkerControl(s.enabled ? "pause_job" : "resume_job", s.job_type)}
+                >
+                  {s.enabled ? "Pause" : "Resume"}
+                </button>
+                <button
+                  type="button"
+                  className="primary-action"
+                  disabled={workerBusy}
+                  onClick={() => handleWorkerControl("trigger_job", s.job_type)}
+                >
+                  Run Now
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </Card>
 
       <Card>
         <div className="segmented approval-tabs">
@@ -1143,14 +1278,8 @@ function DigitalPage(
 function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, ws: string) => void }) {
   const [supabaseUrl, setSupabaseUrl] = useState("")
   const [supabaseServiceRoleKey, setSupabaseServiceRoleKey] = useState("")
-  const [supabaseAnonKey, setSupabaseAnonKey] = useState("")
   const [groqKey, setGroqKey] = useState("")
-  const [groqModel, setGroqModel] = useState("llama-3.3-70b-versatile")
   const [geminiKey, setGeminiKey] = useState("")
-  const [geminiModel, setGeminiModel] = useState("gemini-2.5-flash")
-  const [openaiKey, setOpenaiKey] = useState("")
-  const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini")
-  const [tavilyKey, setTavilyKey] = useState("")
 
   // Voice Settings State
   const [voiceConfig, setVoiceConfig] = useState<VoiceSettings>(() => getStoredVoiceSettings())
@@ -1163,12 +1292,31 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
 
   const [testResults, setTestResults] = useState<Record<string, string>>({})
   const [status, setStatus] = useState<any>(null)
+  const [statusLoading, setStatusLoading] = useState(false)
+  const [statusError, setStatusError] = useState("")
+
+  const loadStatus = async (live = false) => {
+    setStatusLoading(true)
+    setStatusError("")
+    try {
+      const data = await fetchIntegrationsStatus(live)
+      setStatus(data)
+      if (data?.supabase?.url && !data.supabase.url.includes("placeholder") && !data.supabase.url.includes("your-project")) {
+        setSupabaseUrl((prev) => prev || data.supabase.url)
+      }
+    } catch (err: any) {
+      setStatusError(err?.message || "Unable to fetch integration health from backend")
+    } finally {
+      setStatusLoading(false)
+    }
+  }
 
   useEffect(() => {
-    fetch("/api/integrations/status")
-      .then((r) => r.json())
-      .then((data) => setStatus(data))
-      .catch(() => {})
+    void loadStatus(false)
+    const timer = setInterval(() => {
+      void loadStatus(false)
+    }, 60000)
+    return () => clearInterval(timer)
   }, [])
 
   const handleSaveUpi = (e: React.FormEvent) => {
@@ -1201,26 +1349,104 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
   const [saveKeysNotice, setSaveKeysNotice] = useState("")
 
   const testConnection = async (provider: string) => {
-    setTestResults((prev) => ({ ...prev, [provider]: "Testing connection…" }))
+    setTestResults((prev) => ({ ...prev, [provider]: "Testing live connection…" }))
     try {
       const data = await testBackendIntegration(provider)
-      if (data.success) {
-        setTestResults((prev) => ({ ...prev, [provider]: `✓ Connected (${(data as any).model || data.message || "OK"})` }))
+      const ok = data.result?.success ?? data.success
+      const latency = data.result?.latencyMs ?? data.latencyMs
+      const detail = data.result?.detail ?? data.detail ?? data.message
+      const errorMsg = data.result?.error ?? data.error ?? data.message
+      const category = data.result?.errorCategory ?? data.errorCategory
+      if (ok) {
+        setTestResults((prev) => ({
+          ...prev,
+          [provider]: `✓ Connected (${detail || "OK"}${typeof latency === "number" ? ` · ${latency}ms` : ""})`,
+        }))
       } else {
-        setTestResults((prev) => ({ ...prev, [provider]: `Failed: ${data.message || "Check key"}` }))
+        setTestResults((prev) => ({
+          ...prev,
+          [provider]: `Disconnected${category ? ` [${category}]` : ""}: ${errorMsg || "Check credentials"}`,
+        }))
       }
+      await loadStatus(false)
     } catch (err: any) {
       setTestResults((prev) => ({ ...prev, [provider]: `Offline: ${err.message}` }))
     }
   }
+
+  const formatTimestamp = (iso?: string | null) => {
+    if (!iso) return "Never"
+    try {
+      return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    } catch {
+      return iso
+    }
+  }
+
+  const renderProviderTelemetry = (providerKey: string, fallbackName: string) => {
+    const p = providerKey === "supabase" ? status?.providers?.supabase ?? status?.supabase : status?.providers?.[providerKey]
+    if (!p) {
+      return (
+        <div style={{ fontSize: "10px", color: "#8daab9", marginTop: "6px" }}>
+          Status: {statusLoading ? "Checking server..." : "Awaiting server check"}
+        </div>
+      )
+    }
+    const configured = Boolean(p.configured)
+    const connected = Boolean(p.connected)
+    const badgeColor = connected ? "#54d9c7" : configured ? "#f87171" : "#e0ba7e"
+    const badgeLabel = connected ? "Connected" : configured ? "Disconnected" : "Not configured"
+
+    return (
+      <div style={{ marginTop: "8px", padding: "8px", borderRadius: "6px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)", fontSize: "10px", display: "grid", gap: "3px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span style={{ color: "#d7e5ea", fontWeight: 600 }}>{p.displayName || fallbackName}</span>
+          <span style={{ color: badgeColor, fontWeight: 600 }}>
+            {configured ? "Configured" : "Not configured"} · {badgeLabel}
+          </span>
+        </div>
+        {p.hint && <div style={{ color: "#8daab9" }}>Key hint: <code>{p.hint}</code></div>}
+        <div style={{ color: "#8daab9", display: "flex", flexWrap: "wrap", gap: "8px" }}>
+          <span>Last checked: {formatTimestamp(p.lastCheckedAt)}</span>
+          <span>Last success: {formatTimestamp(p.lastSuccessAt)}</span>
+          {typeof p.latencyMs === "number" && <span>Latency: {p.latencyMs}ms</span>}
+        </div>
+        {(p.errorSummary || p.error) && !connected && (
+          <div style={{ color: "#fda4af" }}>
+            {p.errorCategory ? `[${p.errorCategory}] ` : ""}{p.errorSummary || p.error}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  const supaStatus = status?.supabase
+  const groqStatus = status?.providers?.groq
+  const geminiStatus = status?.providers?.gemini
 
   return (
     <div className="purpose-page">
       <Heading
         eyebrow="EXECUTION & SETTINGS / INTEGRATIONS"
         title="Keys, Payments & Voice Configuration"
-        detail="Configure your NPCI UPI payment VPA, voice synthesis, AI providers (Groq, Gemini, OpenAI), and search keys."
+        detail="Configure your Supabase backend project, encrypted AI provider keys (Groq, Gemini), NPCI UPI VPA, and voice engine."
+        action={
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            <button type="button" className="secondary-action" onClick={() => void loadStatus(false)} disabled={statusLoading}>
+              <RefreshCw size={14} className={statusLoading ? "animate-spin" : ""} /> Refresh Status
+            </button>
+            <button type="button" className="primary-action" onClick={() => void loadStatus(true)} disabled={statusLoading}>
+              <Zap size={14} /> Recheck Live
+            </button>
+          </div>
+        }
       />
+
+      {statusError && (
+        <div style={{ padding: "8px 12px", borderRadius: "8px", background: "rgba(248,113,113,0.12)", border: "1px solid rgba(248,113,113,0.3)", color: "#fda4af", fontSize: "11px", marginBottom: "10px" }}>
+          Integration status check error: {statusError}
+        </div>
+      )}
 
       <div style={{ display: "grid", gap: "14px" }}>
         {/* UPI Payment Gateway Configuration Card */}
@@ -1329,19 +1555,82 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
           </div>
         </Card>
 
+        {/* Supabase Backend Database & Storage Card */}
+        <Card>
+          <div className="card-title">
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <span className="round-icon cyan"><Database size={15} /></span>
+              <div>
+                <span className="eyebrow">PERSISTENT DATABASE & STORAGE</span>
+                <h3>Supabase Project ({supaStatus?.expectedProjectRef || "bsrwfaltzhrqyjatojgc"})</h3>
+              </div>
+            </div>
+            <span style={{ fontSize: "10px", color: supaStatus?.connected ? "#54d9c7" : supaStatus?.configured ? "#f87171" : "#e0ba7e" }}>
+              {supaStatus?.connected ? "Connected" : supaStatus?.configured ? "Disconnected" : "Not configured"}
+            </span>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "10px", marginTop: "8px" }}>
+            <label className="form-field">
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>Supabase URL (Project bsrwfaltzhrqyjatojgc)</span>
+              <input
+                type="url"
+                placeholder="https://bsrwfaltzhrqyjatojgc.supabase.co"
+                value={supabaseUrl}
+                onChange={(e) => setSupabaseUrl(e.target.value)}
+              />
+            </label>
+            <label className="form-field">
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>
+                Supabase Service Role Key (server-only{supaStatus?.serviceRoleHint ? ` · stored: ${supaStatus.serviceRoleHint}` : ""})
+              </span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Enter Service Role Key (never exposed to browser)"
+                value={supabaseServiceRoleKey}
+                onChange={(e) => setSupabaseServiceRoleKey(e.target.value)}
+              />
+            </label>
+          </div>
+
+          {renderProviderTelemetry("supabase", "Supabase Database & Storage")}
+
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" }}>
+            <button type="button" className="secondary-action" onClick={() => void testConnection("supabase")}>
+              <Zap size={13} /> Test Supabase
+            </button>
+            {testResults.supabase && <span style={{ fontSize: "10px" }}>{testResults.supabase}</span>}
+          </div>
+        </Card>
+
         {/* AI Providers Section */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "12px" }}>
           <Card>
             <div className="card-title">
-              <span className="eyebrow">FAST INFERENCE</span>
-              <h3>Groq Cloud</h3>
+              <div>
+                <span className="eyebrow">FAST INFERENCE</span>
+                <h3>Groq Cloud</h3>
+              </div>
+              <span style={{ fontSize: "10px", color: groqStatus?.connected ? "#54d9c7" : groqStatus?.configured ? "#f87171" : "#e0ba7e" }}>
+                {groqStatus?.connected ? "Connected" : groqStatus?.configured ? "Configured" : "Not configured"}
+              </span>
             </div>
             <label className="form-field">
-              <span style={{ fontSize: "10px", color: "#8daab9" }}>Groq API Key (gsk_...)</span>
-              <input type="password" placeholder="Enter Groq Key" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} />
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>
+                Groq API Key (gsk_...{groqStatus?.hint ? ` · stored: ${groqStatus.hint}` : ""})
+              </span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Enter Groq Key"
+                value={groqKey}
+                onChange={(e) => setGroqKey(e.target.value)}
+              />
             </label>
-            <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px" }}>
-              <button className="secondary-action" onClick={() => testConnection("groq")}>
+            {renderProviderTelemetry("groq", "Groq Cloud")}
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" }}>
+              <button type="button" className="secondary-action" onClick={() => void testConnection("groq")}>
                 <Zap size={13} /> Test Groq
               </button>
               {testResults.groq && <span style={{ fontSize: "10px" }}>{testResults.groq}</span>}
@@ -1350,15 +1639,29 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
 
           <Card>
             <div className="card-title">
-              <span className="eyebrow">QUALITY & REASONING</span>
-              <h3>Google Gemini</h3>
+              <div>
+                <span className="eyebrow">QUALITY & REASONING</span>
+                <h3>Google Gemini</h3>
+              </div>
+              <span style={{ fontSize: "10px", color: geminiStatus?.connected ? "#54d9c7" : geminiStatus?.configured ? "#f87171" : "#e0ba7e" }}>
+                {geminiStatus?.connected ? "Connected" : geminiStatus?.configured ? "Configured" : "Not configured"}
+              </span>
             </div>
             <label className="form-field">
-              <span style={{ fontSize: "10px", color: "#8daab9" }}>Gemini API Key (AIza...)</span>
-              <input type="password" placeholder="Enter Gemini Key" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} />
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>
+                Gemini API Key (AIza...{geminiStatus?.hint ? ` · stored: ${geminiStatus.hint}` : ""})
+              </span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Enter Gemini Key"
+                value={geminiKey}
+                onChange={(e) => setGeminiKey(e.target.value)}
+              />
             </label>
-            <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px" }}>
-              <button className="secondary-action" onClick={() => testConnection("gemini")}>
+            {renderProviderTelemetry("gemini", "Google Gemini")}
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" }}>
+              <button type="button" className="secondary-action" onClick={() => void testConnection("gemini")}>
                 <Zap size={13} /> Test Gemini
               </button>
               {testResults.gemini && <span style={{ fontSize: "10px" }}>{testResults.gemini}</span>}
@@ -1366,7 +1669,7 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
           </Card>
         </div>
 
-        <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
           <button
             type="button"
             className="primary-action"
@@ -1374,8 +1677,24 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
               setSavingKeys(true)
               setSaveKeysNotice("")
               try {
-                await saveBackendSettings({ groqApiKey: groqKey, geminiApiKey: geminiKey })
-                setSaveKeysNotice("✓ Saved to server encrypted vault.")
+                const payload: Record<string, string> = {}
+                if (supabaseUrl.trim()) payload.supabaseUrl = supabaseUrl.trim()
+                if (supabaseServiceRoleKey.trim()) payload.supabaseServiceRoleKey = supabaseServiceRoleKey.trim()
+                if (groqKey.trim()) payload.groqApiKey = groqKey.trim()
+                if (geminiKey.trim()) payload.geminiApiKey = geminiKey.trim()
+
+                if (Object.keys(payload).length === 0) {
+                  setSaveKeysNotice("Enter at least one URL or API key to save.")
+                  return
+                }
+
+                await saveBackendSettings(payload)
+                setSupabaseServiceRoleKey("")
+                setGroqKey("")
+                setGeminiKey("")
+                setSaveKeysNotice("✓ Encrypted & saved on server. Running live check…")
+                await loadStatus(true)
+                setSaveKeysNotice("✓ Encrypted & verified against server.")
               } catch (e: any) {
                 setSaveKeysNotice(`Save error: ${e.message}`)
               } finally {
@@ -1384,9 +1703,13 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
             }}
             disabled={savingKeys}
           >
-            <Check size={14} style={{ marginRight: 6 }} /> {savingKeys ? "Saving to Vault..." : "Save API Keys to Encrypted Vault"}
+            <Check size={14} style={{ marginRight: 6 }} /> {savingKeys ? "Encrypting & Saving..." : "Save API Keys to Encrypted Vault"}
           </button>
-          {saveKeysNotice && <span style={{ fontSize: "11px", color: saveKeysNotice.includes("error") ? "#f87171" : "#54d9c7" }}>{saveKeysNotice}</span>}
+          {saveKeysNotice && (
+            <span style={{ fontSize: "11px", color: saveKeysNotice.includes("error") || saveKeysNotice.includes("Enter") ? "#f87171" : "#54d9c7" }}>
+              {saveKeysNotice}
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -1399,16 +1722,20 @@ function SystemHealthWorkspace() {
 
   const checkHealth = () => {
     setLoading(true)
-    fetch("/health/ready")
+    fetch(buildApiUrl("/health/ready"))
       .then((r) => r.json())
       .then((d) => setHealth(d))
-      .catch(() => setHealth({ status: "not_ready", checks: { database: "unreachable" } }))
+      .catch(() => setHealth({ status: "not_ready", checks: { database: "unreachable", vault: "unreachable" } }))
       .finally(() => setLoading(false))
   }
 
   useEffect(() => {
     checkHealth()
   }, [])
+
+  const vaultStatus = health?.checks?.vault || "unknown"
+  const dbStatus = health?.checks?.database || "unknown"
+  const vaultOk = vaultStatus === "ok"
 
   return (
     <div className="purpose-page">
@@ -1425,14 +1752,16 @@ function SystemHealthWorkspace() {
       <div className="metric-row">
         <Card>
           <span>System Status</span>
-          <strong style={{ color: health?.status === "ready" ? "#54d9c7" : "#e0ba7e" }}>
-            {health?.status === "ready" ? "READY" : "DIAGNOSTIC"}
+          <strong style={{ color: health?.status === "ready" ? "#54d9c7" : "#fb7185" }}>
+            {health?.status === "ready" ? "READY" : health ? "DEGRADED" : "CHECKING"}
           </strong>
-          <small>Runtime telemetry active</small>
+          <small>Database: {dbStatus}</small>
         </Card>
         <Card>
           <span>Vault Encryption</span>
-          <strong style={{ color: "#54d9e8" }}>ACTIVE</strong>
+          <strong style={{ color: vaultOk ? "#54d9e8" : "#fb7185" }}>
+            {vaultOk ? "ACTIVE" : vaultStatus.toUpperCase()}
+          </strong>
           <small>AES-256-GCM Envelope</small>
         </Card>
       </div>
@@ -1442,11 +1771,23 @@ function SystemHealthWorkspace() {
 
 function AgentsPage(props: Props & { selected: string | null; setSelected: (s: string | null) => void }) {
   const { data, workspace, selected, setSelected, onNavigate } = props
+  const [liveAgents, setLiveAgents] = useState<any[]>([])
   const [liveTools, setLiveTools] = useState<any[]>([])
   const [modelsData, setModelsData] = useState<any>(null)
-  const agent = data.agents.find((a) => a.id === selected) || data.agents[0]
+  const [preferredModel, setPreferredModel] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      return window.localStorage?.getItem("thalos_preferred_model") || "auto"
+    }
+    return "auto"
+  })
+  const [taskInput, setTaskInput] = useState("")
+  const [delegating, setDelegating] = useState(false)
+  const [delegationNotice, setDelegationNotice] = useState("")
 
   useEffect(() => {
+    fetchBackendAgents()
+      .then((res) => setLiveAgents(res.agents || []))
+      .catch((e) => console.warn("Agents catalogue notice:", e))
     fetchBackendTools()
       .then((res) => setLiveTools(res.tools || []))
       .catch((e) => console.warn("Tools catalogue notice:", e))
@@ -1454,6 +1795,85 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
       .then((res) => setModelsData(res))
       .catch((e) => console.warn("Models catalogue notice:", e))
   }, [])
+
+  // Preserve canonical specialist identities from UI + enrich with backend live config
+  const roster = useMemo(() => {
+    const backendById = new Map(liveAgents.map((a) => [String(a.agent_id).toLowerCase(), a]))
+    return data.agents.map((uiAgent) => {
+      const normalized = uiAgent.id.replace(/^agent-/, "").toLowerCase()
+      const aliasMap: Record<string, string> = { chief: "thalos", forge: "closer", ledger: "analyst", keeper: "researcher", watchdog: "operator" }
+      const canonicalId = aliasMap[normalized] || normalized
+      const live = backendById.get(canonicalId) || backendById.get(normalized)
+      return {
+        ...uiAgent,
+        canonicalId: live?.agent_id || canonicalId,
+        mission: live?.mission || uiAgent.role,
+        status: live?.status || uiAgent.status,
+        allowedTools: Array.isArray(live?.allowed_tools) ? live.allowed_tools : [],
+        modelCapability: live?.model_capability || "fast",
+        approvalPolicy: live?.approval_policy || "notify",
+      }
+    })
+  }, [data.agents, liveAgents])
+
+  const agent = roster.find((a) => a.id === selected) || roster[0]
+  const agentTools = useMemo(() => {
+    if (agent.allowedTools.length === 0) return liveTools
+    const allowed = new Set(agent.allowedTools)
+    return liveTools.filter((t) => allowed.has(t.tool_id))
+  }, [liveTools, agent])
+
+  const handleModelOverride = async (nextModelId: string) => {
+    setPreferredModel(nextModelId)
+    const selectedMeta = (modelsData?.models || []).find((m: any) => m.id === nextModelId)
+    if (typeof window !== "undefined") {
+      window.localStorage?.setItem("thalos_preferred_model", nextModelId)
+      if (selectedMeta?.provider) {
+        window.localStorage?.setItem("thalos_preferred_provider", selectedMeta.provider)
+      } else {
+        window.localStorage?.removeItem("thalos_preferred_provider")
+      }
+    }
+    if (selectedMeta?.provider && nextModelId !== "auto") {
+      try {
+        const keyMap: Record<string, string> = {
+          groq: "groqPrimaryModel",
+          gemini: "geminiPrimaryModel",
+          openai: "openaiPrimaryModel",
+        }
+        const field = keyMap[selectedMeta.provider]
+        if (field) {
+          await saveBackendSettings({ [field]: nextModelId })
+        }
+      } catch {
+        // Non-fatal if settings update fails offline
+      }
+    }
+  }
+
+  const handleDelegateTask = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!taskInput.trim()) return
+    setDelegating(true)
+    setDelegationNotice("")
+    try {
+      const res = await delegateToBackendAgent(agent.canonicalId, {
+        task_type: workspace.toLowerCase().replace(/\s+/g, "_"),
+        input: { prompt: taskInput.trim() },
+      })
+      const d = res.delegation
+      setDelegationNotice(
+        d?.status === "awaiting_approval"
+          ? `Delegated to ${agent.name}: queued for founder approval.`
+          : d?.evidence || d?.output?.summary || `Delegated to ${agent.name} (${d?.status || "completed"}).`
+      )
+      setTaskInput("")
+    } catch (err: any) {
+      setDelegationNotice(`Delegation error: ${err?.message || "Failed to execute specialist task"}`)
+    } finally {
+      setDelegating(false)
+    }
+  }
 
   return (
     <div className="purpose-page">
@@ -1465,7 +1885,7 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
       <div className="content-columns">
         <Card>
           <div className="card-title"><h3>Specialist Roster</h3></div>
-          {data.agents.map((a) => (
+          {roster.map((a) => (
             <button
               className="linked-row"
               key={a.id}
@@ -1473,16 +1893,16 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
               style={{ borderColor: agent.id === a.id ? "#54d9c7" : undefined }}
             >
               <span className="round-icon violet">{a.initials}</span>
-              <span><b>{a.name}</b><small>{a.role}</small></span>
+              <span><b>{a.name}</b><small>{a.mission}</small></span>
               <span className="row-status">{a.status}</span>
             </button>
           ))}
         </Card>
         <Card>
           <div className="detail-box">
-            <span className="eyebrow">SELECTED AGENT</span>
+            <span className="eyebrow">SELECTED AGENT · {agent.canonicalId.toUpperCase()}</span>
             <h3>{agent.name}</h3>
-            <p>{agent.role} · Status: {agent.status}</p>
+            <p>{agent.mission} · Policy: {agent.approvalPolicy} · Capability: {agent.modelCapability}</p>
             <div style={{ marginTop: "12px", fontSize: "11px", color: "#8daab9" }}>
               Coordinated by THALOS central intelligence with human approval boundary on external actions.
             </div>
@@ -1491,16 +1911,46 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
               <div style={{ marginTop: "14px", padding: "10px", background: "rgba(255,255,255,0.03)", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.07)" }}>
                 <span className="eyebrow">ACTIVE MODEL ROUTING</span>
                 <div style={{ fontSize: "12px", color: "#54d9c7", fontWeight: 600, marginTop: "4px" }}>
-                  Primary: {modelsData.primaryProvider?.toUpperCase()} ({modelsData.activeModels?.groq || "Groq Cloud"})
+                  Primary: {modelsData.primaryProvider?.toUpperCase()} ({preferredModel === "auto" ? (modelsData.activeModels?.groq || "Groq Cloud") : preferredModel})
                 </div>
+                {Array.isArray(modelsData.models) && (
+                  <label className="form-field" style={{ marginTop: "8px", marginBottom: 0 }}>
+                    <span>Override model for THALOS Intelligence</span>
+                    <select value={preferredModel} onChange={(e) => handleModelOverride(e.target.value)}>
+                      <option value="auto">Automatic routing ({agent.modelCapability})</option>
+                      {modelsData.models.map((m: any) => (
+                        <option key={m.id} value={m.id}>{m.provider.toUpperCase()} · {m.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </div>
             )}
 
-            {liveTools.length > 0 && (
+            <form onSubmit={handleDelegateTask} style={{ marginTop: "14px", display: "grid", gap: "8px" }}>
+              <label className="form-field" style={{ margin: 0 }}>
+                <span>Delegate Bounded Task to {agent.name}</span>
+                <input
+                  value={taskInput}
+                  onChange={(e) => setTaskInput(e.target.value)}
+                  placeholder={`Ask ${agent.name} to run a scoped action...`}
+                />
+              </label>
+              <button type="submit" className="primary-action" disabled={delegating || !taskInput.trim()}>
+                <Send size={13} /> {delegating ? "Running Specialist..." : `Run ${agent.name}`}
+              </button>
+              {delegationNotice && (
+                <div style={{ fontSize: "11px", color: delegationNotice.startsWith("Delegation error") ? "#fb7185" : "#54d9c7" }}>
+                  {delegationNotice}
+                </div>
+              )}
+            </form>
+
+            {agentTools.length > 0 && (
               <div style={{ marginTop: "14px" }}>
-                <span className="eyebrow">ASSIGNED & PERMITTED TOOLS ({liveTools.length} TOTAL)</span>
+                <span className="eyebrow">ASSIGNED & PERMITTED TOOLS ({agentTools.length} SHOWN)</span>
                 <div style={{ display: "grid", gap: "6px", marginTop: "6px", maxHeight: "200px", overflowY: "auto" }}>
-                  {liveTools.slice(0, 8).map((t) => (
+                  {agentTools.slice(0, 10).map((t) => (
                     <div key={t.tool_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", padding: "6px 8px", background: "rgba(255,255,255,0.02)", borderRadius: "4px" }}>
                       <span><b>{t.display_name || t.tool_id}</b> <small style={{ color: "#8daab9" }}>({t.category})</small></span>
                       <span style={{ fontSize: "10px", color: t.requires_approval ? "#e0ba7e" : "#54d9c7" }}>
