@@ -17,6 +17,7 @@ import { logger } from '../lib/logger.js';
 import crypto from 'crypto';
 import { resolveProviderCredentialInfo } from '../integrations/connectionTester.js';
 import { ALLOWED_SCHEDULED_JOBS, defaultWorker } from '../worker/worker.js';
+import { hashApprovalPayload } from '../lib/hash.js';
 
 // Tool handlers
 import * as webSearch from './tools/webSearch.js';
@@ -211,13 +212,22 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
   }
 
   // Evaluate availability dynamically when a tool relies on an integration
+  const candidateIntegrations = tool.integration_id
+    ? (req.tool_id === 'web_search' && tool.integration_id === 'searxng' ? ['searxng', 'tavily'] : [tool.integration_id])
+    : [];
+
   let effectiveStatus = tool.status;
-  if (effectiveStatus === 'needs_configuration' && tool.integration_id) {
-    try {
-      const cred = await resolveProviderCredentialInfo(tool.integration_id);
-      if (cred.key) effectiveStatus = 'available';
-    } catch {
-      // Keep needs_configuration
+  if (effectiveStatus === 'needs_configuration' && candidateIntegrations.length > 0) {
+    for (const integrationId of candidateIntegrations) {
+      try {
+        const cred = await resolveProviderCredentialInfo(integrationId);
+        if (cred.key) {
+          effectiveStatus = 'available';
+          break;
+        }
+      } catch {
+        // Check next candidate
+      }
     }
   }
 
@@ -229,21 +239,34 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
 
   // Check integration readiness (L11-AC-03, S04-AC-04)
   if (tool.integration_id) {
-    const { data: integ } = await supabase
-      .from('integrations')
-      .select('status, display_name')
-      .eq('integration_id', tool.integration_id)
-      .maybeSingle();
-
     const readyStatuses = ['configured', 'connected', 'tested', 'operational'];
-    if (integ && !readyStatuses.includes(integ.status)) {
-      const cred = await resolveProviderCredentialInfo(tool.integration_id, integ as any).catch(() => ({ key: null }));
-      if (!cred.key) {
-        return makeResult({
-          success: false,
-          error: `Tool ${req.tool_id} requires integration '${tool.integration_id}' which is not ready (status: ${integ.status})`,
-        });
+    let anyReady = false;
+    let lastStatus = 'not_configured';
+
+    for (const integrationId of candidateIntegrations) {
+      const { data: integ } = await supabase
+        .from('integrations')
+        .select('status, display_name')
+        .eq('integration_id', integrationId)
+        .maybeSingle();
+
+      if (integ) lastStatus = integ.status;
+      if (!integ || readyStatuses.includes(integ.status)) {
+        anyReady = true;
+        break;
       }
+      const cred = await resolveProviderCredentialInfo(integrationId, integ as any).catch(() => ({ key: null }));
+      if (cred.key) {
+        anyReady = true;
+        break;
+      }
+    }
+
+    if (!anyReady) {
+      return makeResult({
+        success: false,
+        error: `Tool ${req.tool_id} requires integration '${tool.integration_id}' which is not ready (status: ${lastStatus})`,
+      });
     }
   }
 
@@ -352,14 +375,14 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
 
   // If tool requires approval, queue it and return (unless already approved) (S04-AC-04)
   if (tool.requires_approval && !req.is_approved) {
-    const payloadStr = JSON.stringify({ tool_id: req.tool_id, agent_id: req.agent_id, inputs: req.inputs });
-    const payloadHash = crypto.createHash('sha256').update(payloadStr).digest('hex');
+    const approvalPayload = { tool_id: req.tool_id, inputs: req.inputs };
+    const payloadHash = hashApprovalPayload(approvalPayload);
 
     const { data: approval } = await supabase.from('approval_queue').insert({
       action: `${tool.display_name} by ${req.agent_id}`,
       agent: req.agent_id,
       target_name: (req.inputs.target_name as string) ?? req.tool_id,
-      payload: { tool_id: req.tool_id, inputs: req.inputs },
+      payload: approvalPayload,
       payload_hash: payloadHash,
       workflow_run_id: req.workflow_run_id ?? null,
     }).select().single();

@@ -13,7 +13,7 @@ import {
   type ApprovalStatus, type DemoState, type Environment, type Lead, type OperationStatus, type TaskStatus, workspaceFromSlug
 } from "@/lib/thalos-data"
 import {
-  buildApiUrl, getStoredToken, setStoredToken, clearStoredToken, loginWithPin,
+  buildApiUrl, getStoredToken, setStoredToken, clearStoredToken, fetchAuthStatus, loginWithPin,
   chatWithThalos, fetchBackendLeads, createBackendLead, updateBackendLead,
   deleteBackendLead, bulkUpdateBackendLeads, fetchBackendLeadImports,
   fetchOutreachTemplates, fetchOutreachAttachments, fetchOutreachCampaigns,
@@ -21,7 +21,8 @@ import {
   fetchBackendClients, createBackendClient, updateBackendClient,
   fetchBackendApprovals, approveBackendAction, rejectBackendAction,
   fetchBackendInvoices, createBackendInvoice, verifyBackendUtr, checkBackendReady, fetchIntegrationsStatus,
-  fetchBackendTasks, createBackendTask, updateBackendTask, fetchBackendProjects
+  fetchBackendTasks, createBackendTask, updateBackendTask, fetchBackendProjects,
+  fetchBackendDocuments
 } from "@/lib/api"
 import { WorkspaceContent } from "@/components/workspace-content"
 import { PwaInstallButton, usePwaStatus } from "@/components/pwa-runtime"
@@ -987,10 +988,28 @@ export default function ThalosApp({
   const [isAuthLoading, setIsAuthLoading] = useState(false)
 
   const hydrateAllFromBackend = async (isActive: () => boolean = () => true) => {
-    const [leadsRes, clientsRes, approvalsRes, invoicesRes, templatesRes, attachmentsRes, campaignsRes, historyRes, followUpsRes, importsRes, tasksRes, projectsRes] = await Promise.allSettled([
+    const [
+      leadsRes,
+      clientsRes,
+      approvalsRes,
+      completedApprovalsRes,
+      rejectedApprovalsRes,
+      invoicesRes,
+      templatesRes,
+      attachmentsRes,
+      campaignsRes,
+      historyRes,
+      followUpsRes,
+      importsRes,
+      tasksRes,
+      projectsRes,
+      documentsRes,
+    ] = await Promise.allSettled([
       fetchBackendLeads({ limit: 200 }),
       fetchBackendClients(),
       fetchBackendApprovals("pending"),
+      fetchBackendApprovals("completed"),
+      fetchBackendApprovals("rejected"),
       fetchBackendInvoices(),
       fetchOutreachTemplates(),
       fetchOutreachAttachments(),
@@ -1000,6 +1019,7 @@ export default function ThalosApp({
       fetchBackendLeadImports(),
       fetchBackendTasks({ limit: 150 }),
       fetchBackendProjects(),
+      fetchBackendDocuments(),
     ])
 
     if (!isActive()) return
@@ -1172,6 +1192,33 @@ export default function ThalosApp({
       })
     }
 
+    const historyItems = [
+      ...(completedApprovalsRes.status === "fulfilled" && Array.isArray(completedApprovalsRes.value?.approvals)
+        ? completedApprovalsRes.value.approvals
+        : []),
+      ...(rejectedApprovalsRes.status === "fulfilled" && Array.isArray(rejectedApprovalsRes.value?.approvals)
+        ? rejectedApprovalsRes.value.approvals
+        : []),
+    ]
+    if (historyItems.length > 0) {
+      updates.approvalHistory = historyItems.map((a: any) => {
+        const rawAgent = String(a.agent || a.agent_id || "operator")
+        const normalizedAgentId = rawAgent.startsWith("agent-") ? rawAgent : `agent-${rawAgent}`
+        return {
+          id: a.id,
+          title: a.target_name || a.description || a.action || a.action_type || "Approval Request",
+          agentId: normalizedAgentId,
+          action: a.action || a.action_type || a.description || "Execute Action",
+          reason: a.reason || a.description || "Autonomous agent requested action",
+          impact: a.impact || (a.target_entity_type ? `Target: ${a.target_entity_type}` : "Business execution"),
+          risk: a.risk_level || "medium",
+          context: typeof a.payload === "string" ? a.payload : JSON.stringify(a.payload || {}),
+          status: a.status === "approved" || a.status === "completed" ? "Approved" : "Rejected",
+          created: a.reviewed_at || a.created_at ? new Date(a.reviewed_at || a.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+        }
+      })
+    }
+
     if (invoicesRes.status === "fulfilled" && Array.isArray(invoicesRes.value?.invoices) && invoicesRes.value.invoices.length > 0) {
       updates.invoices = invoicesRes.value.invoices.map((i: any) => ({
         id: i.id,
@@ -1210,10 +1257,21 @@ export default function ThalosApp({
         projectId: t.project_id || "",
         agentId: "agent-chief",
         assignee: t.assigned_to || "You",
-        priority: t.priority === "high" || t.priority === "urgent" ? "Urgent" : "Normal",
+        priority: t.priority === "high" || t.priority === "urgent" || t.priority === "critical" ? "Urgent" : "Normal",
         status: dbToUiTaskStatus[t.status] || "Open",
         due: t.due_date || "Today",
         description: t.description || "",
+      }))
+    }
+
+    if (documentsRes.status === "fulfilled" && Array.isArray(documentsRes.value?.documents) && documentsRes.value.documents.length > 0) {
+      updates.documents = documentsRes.value.documents.map((d: any) => ({
+        id: d.id,
+        title: d.title || d.original_filename || "Knowledge Document",
+        collection: d.category || "general",
+        source: `${d.original_filename || d.file_format || "file"} · ${d.status || "indexed"}`,
+        updated: d.updated_at ? new Date(d.updated_at).toLocaleDateString() : "Recent",
+        summary: Array.isArray(d.tags) && d.tags.length > 0 ? `Tags: ${d.tags.join(", ")}` : `Status: ${d.status || "pending"}`,
       }))
     }
 
@@ -1233,11 +1291,15 @@ export default function ThalosApp({
         let token = getStoredToken()
         if (!token) {
           try {
-            // Attempt auto-login with default dev PIN or existing session
-            const authRes = await loginWithPin("1234")
-            token = authRes.token
+            const authStatus = await fetchAuthStatus()
+            if (authStatus?.usingDefaultPin) {
+              const authRes = await loginWithPin("1234")
+              token = authRes.token
+            } else if (mounted) {
+              setPinModalOpen(true)
+            }
           } catch {
-            // Require explicit PIN entry if custom PIN configured
+            // Backend unreachable or auth check failed; keep offline state
           }
         }
         if (token) {
@@ -1618,15 +1680,18 @@ export default function ThalosApp({
               }
             }}
             onApproval={async (id, status) => {
-              dispatch({ type: "approval", id, status })
               try {
-                if (status === "Approved") {
-                  await approveBackendAction(id, true)
-                } else if (status === "Rejected") {
-                  await rejectBackendAction(id, "Rejected by founder in dashboard")
+                if (/^[0-9a-f-]{36}$/i.test(id)) {
+                  if (status === "Approved") {
+                    await approveBackendAction(id, true)
+                  } else if (status === "Rejected") {
+                    await rejectBackendAction(id, "Rejected by founder in dashboard")
+                  }
                 }
-              } catch (e) {
-                console.warn("Backend approval update notice:", e)
+                dispatch({ type: "approval", id, status })
+              } catch (e: any) {
+                setNotice(`Approval error: ${e?.message || "Failed to persist approval decision"}`)
+                setTimeout(() => setNotice(""), 5000)
               }
             }}
             onOperation={(id, status) => dispatch({ type: "operation", id, status })}
@@ -1725,14 +1790,13 @@ export default function ThalosApp({
             }}
             onDispatchStateAction={(action) => dispatch(action)}
             onUpdateInvoice={async (id, updates) => {
-              dispatch({ type: "update-invoice", id, updates })
-              try {
-                if (updates.utrReference) {
-                  await verifyBackendUtr(id, updates.utrReference)
+              if (updates.utrReference) {
+                if (!/^[0-9a-f-]{36}$/i.test(id)) {
+                  throw new Error("Select or create a persisted backend invoice before verifying a UTR.")
                 }
-              } catch (e) {
-                console.warn("Backend invoice update notice:", e)
+                await verifyBackendUtr(id, updates.utrReference)
               }
+              dispatch({ type: "update-invoice", id, updates })
             }}
             onResetClean={() => dispatch({ type: "reset-clean" })}
             onResetDemo={() => dispatch({ type: "reset-demo" })}

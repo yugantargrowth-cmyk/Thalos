@@ -6,9 +6,9 @@
  * tracking (no false sent claims), response logging, and history.
  */
 
-import crypto from 'crypto';
 import { getSupabase } from '../lib/supabase.js';
 import { audit } from '../lib/audit.js';
+import { hashApprovalPayload } from '../lib/hash.js';
 import { logger } from '../lib/logger.js';
 import { crmService, normalisePhone } from './crmService.js';
 
@@ -443,7 +443,7 @@ export class OutreachService {
         campaign_id: msg.campaign_id ?? null,
       },
     };
-    const payloadHash = crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+    const payloadHash = hashApprovalPayload(payload);
 
     const { data: approval, error: approvalErr } = await supabase
       .from('approval_queue')

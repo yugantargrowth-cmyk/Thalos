@@ -70,6 +70,11 @@ router.post(
 );
 
 router.get('/proposals/:id/pdf', param('id').isUUID(), async (req: Request, res: Response): Promise<void> => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    res.status(400).json({ error: 'Invalid proposal ID' });
+    return;
+  }
   const supabase = getSupabase();
   const { data: proposal } = await supabase.from('proposals').select('*').eq('id', req.params.id).single();
   if (!proposal) throw new AppError(404, 'Proposal not found');
@@ -229,6 +234,11 @@ router.post(
 );
 
 router.get('/invoices/:id/pdf', param('id').isUUID(), async (req: Request, res: Response): Promise<void> => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    res.status(400).json({ error: 'Invalid invoice ID' });
+    return;
+  }
   const supabase = getSupabase();
   const { data: invoice } = await supabase.from('invoices').select('*').eq('id', req.params.id).single();
   if (!invoice) throw new AppError(404, 'Invoice not found');

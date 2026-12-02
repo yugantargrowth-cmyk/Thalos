@@ -480,8 +480,7 @@ export class WorkerService {
       return true;
     } catch (err) {
       this.inFlightClaims--;
-      const isPlaceholder = config.supabase.url.includes('placeholder');
-      if (!isPlaceholder) {
+      if (isSupabaseConfigured()) {
         logger.error('Worker poll error', { error: err instanceof Error ? err.message : err });
       }
       return false;
@@ -494,8 +493,7 @@ export class WorkerService {
       await supabase.rpc('expire_approvals');
       await supabase.rpc('move_to_dead_letter');
     } catch (err) {
-      const isPlaceholder = config.supabase.url.includes('placeholder');
-      if (!isPlaceholder) {
+      if (isSupabaseConfigured()) {
         logger.warn('Maintenance task error', { err });
       }
     }
@@ -625,8 +623,7 @@ export class WorkerService {
 
   public async systemHealthCheck(payload: Record<string, unknown>): Promise<void> {
     const supabase = getSupabase();
-    const isPlaceholder = config.supabase.url.includes('placeholder');
-    if (!isPlaceholder) {
+    if (isSupabaseConfigured()) {
       const { error } = await supabase.from('jobs').select('id', { count: 'exact', head: true });
       if (error) throw new Error(`systemHealthCheck database ping failed: ${error.message}`);
     }
@@ -682,7 +679,7 @@ export class WorkerService {
             existing.last_run_at = row.last_run_at ?? existing.last_run_at;
             existing.last_status = row.last_status ?? existing.last_status;
             existing.last_error = row.last_error ?? existing.last_error;
-            existing.total_runs = Number(row.total_runs ?? existing.total_runs);
+            existing.total_runs = Number(row.run_count ?? row.total_runs ?? existing.total_runs);
           }
         }
       }
@@ -754,7 +751,7 @@ export class WorkerService {
           last_run_at: entry.last_run_at,
           last_status: entry.last_status,
           last_error: null,
-          total_runs: entry.total_runs,
+          run_count: entry.total_runs,
           updated_at: new Date().toISOString(),
         }).eq('job_type', typed);
       } catch {

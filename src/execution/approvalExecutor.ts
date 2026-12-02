@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { executeTool } from './toolDispatcher.js';
 import { resumeWorkflow } from './workflowRuntime.js';
 import { logger } from '../lib/logger.js';
+import { hashApprovalPayload } from '../lib/hash.js';
 
 interface ApprovalRecord {
   id: string;
@@ -30,12 +31,13 @@ export async function executeApprovedAction(approval: ApprovalRecord): Promise<E
 
   // Re-verify payload integrity before execution if payload_hash is present (S07-AC-04)
   if (approval.payload_hash) {
-    const computedHash = crypto.createHash('sha256').update(JSON.stringify(approval.payload)).digest('hex');
-    if (computedHash !== approval.payload_hash) {
+    const canonicalHash = hashApprovalPayload(approval.payload);
+    const legacyHash = crypto.createHash('sha256').update(JSON.stringify(approval.payload)).digest('hex');
+    if (canonicalHash !== approval.payload_hash && legacyHash !== approval.payload_hash) {
       logger.error('Approval payload tampered before execution', {
         approval_id: approval.id,
         expected: approval.payload_hash,
-        actual: computedHash,
+        actual: canonicalHash,
       });
       return {
         success: false,

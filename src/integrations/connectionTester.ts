@@ -119,6 +119,18 @@ export async function resolveProviderCredentialInfo(
   integrationId: string,
   integrationRow?: IntegrationRow | null
 ): Promise<{ key: string | null; hint?: string; source: 'env' | 'db_vault' | 'local_vault' | 'memory' | 'none' }> {
+  if (integrationId === 'searxng') {
+    const baseUrl = config.searxng.baseUrl?.trim();
+    if (!baseUrl) {
+      return { key: null, source: 'none' };
+    }
+    return {
+      key: baseUrl,
+      hint: baseUrl,
+      source: process.env.SEARXNG_BASE_URL ? 'env' : 'memory',
+    };
+  }
+
   if (integrationId === 'supabase') {
     if (!isSupabaseConfigured()) {
       return { key: null, source: 'none' };

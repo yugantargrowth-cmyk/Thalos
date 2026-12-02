@@ -20,6 +20,18 @@ function normalizeTaskStatus(raw?: string): string | undefined {
   return UI_TO_DB_TASK_STATUS[raw] ?? raw;
 }
 
+const UI_TO_DB_TASK_PRIORITY: Record<string, string> = {
+  Normal: 'medium',
+  High: 'high',
+  Urgent: 'critical',
+  urgent: 'critical',
+};
+
+function normalizeTaskPriority(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  return UI_TO_DB_TASK_PRIORITY[raw] ?? raw.toLowerCase();
+}
+
 // ── List tasks ───────────────────────────────────────────────
 router.get('/', async (req: Request, res: Response): Promise<void> => {
   const supabase = getSupabase();
@@ -49,7 +61,7 @@ router.post(
   body('title').isString().trim().isLength({ min: 1, max: 300 }),
   body('description').optional({ nullable: true }).isString(),
   body('project_id').optional({ nullable: true }).isUUID(),
-  body('priority').optional().isIn(['low', 'medium', 'high', 'urgent']),
+  body('priority').optional().isIn(['low', 'medium', 'high', 'urgent', 'critical', 'Normal', 'High', 'Urgent']),
   body('status').optional().isString(),
   body('assigned_to').optional({ nullable: true }).isString(),
   body('due_date').optional({ nullable: true }).isISO8601(),
@@ -67,7 +79,7 @@ router.post(
           title: req.body.title,
           description: req.body.description ?? undefined,
           project_id: req.body.project_id ?? undefined,
-          priority: req.body.priority ?? 'medium',
+          priority: normalizeTaskPriority(req.body.priority) ?? 'medium',
           status: (normalizeTaskStatus(req.body.status) as 'todo' | 'in_progress' | 'blocked' | 'review' | 'completed' | undefined) ?? 'todo',
           assigned_to: req.body.assigned_to ?? undefined,
           due_date: req.body.due_date ?? undefined,
@@ -97,6 +109,9 @@ router.patch(
     const updates: Record<string, unknown> = { ...req.body };
     if (typeof updates.status === 'string') {
       updates.status = normalizeTaskStatus(updates.status);
+    }
+    if (typeof updates.priority === 'string') {
+      updates.priority = normalizeTaskPriority(updates.priority);
     }
 
     try {

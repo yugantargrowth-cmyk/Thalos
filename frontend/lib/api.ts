@@ -94,6 +94,14 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
 
 // ── Auth APIs ─────────────────────────────────────────────────────────────
 
+export async function fetchAuthStatus(): Promise<{ configured: boolean; requiresAuth: boolean; usingDefaultPin: boolean; tokenExpirySeconds: number }> {
+  const res = await fetch(buildApiUrl("/api/auth/status"))
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${res.statusText}`)
+  }
+  return res.json()
+}
+
 export async function loginWithPin(pin: string): Promise<{ token: string; expires_in: number }> {
   const res = await fetch(buildApiUrl("/api/auth/login"), {
     method: "POST",
@@ -171,7 +179,7 @@ export async function createBackendTask(task: {
   title: string
   description?: string
   project_id?: string | null
-  priority?: "low" | "medium" | "high" | "urgent"
+  priority?: "low" | "medium" | "high" | "urgent" | "critical"
   status?: string
   assigned_to?: string
   due_date?: string
@@ -453,7 +461,9 @@ export async function triageBackendLead(id: string): Promise<{ triage: any }> {
 }
 
 export async function enrichBackendLead(id: string): Promise<{ enrichment: any }> {
-  return apiFetch(`/api/leads/${id}/enrich`)
+  return apiFetch(`/api/leads/${id}/enrich`, {
+    method: "POST",
+  })
 }
 
 export async function getBackendPipelineReport(): Promise<{ report: any }> {
@@ -516,6 +526,22 @@ export async function createBackendInvoice(invoice: any): Promise<{ invoice: any
 
 export async function fetchBackendProposals(): Promise<{ proposals: any[]; total: number }> {
   return apiFetch("/api/finance/proposals")
+}
+
+export async function createBackendProposal(proposal: {
+  client_name: string
+  client_email?: string | null
+  lead_id?: string | null
+  client_id?: string | null
+  line_items: Array<{ description: string; quantity: number; unit_price: number }>
+  custom_scope?: string | null
+  valid_until?: string | null
+  notes?: string | null
+}): Promise<{ proposal: any }> {
+  return apiFetch("/api/finance/proposals", {
+    method: "POST",
+    body: JSON.stringify(proposal),
+  })
 }
 
 export async function verifyBackendUtr(invoiceId: string, utr: string): Promise<{ verified: boolean; message: string }> {

@@ -10,16 +10,12 @@ ALTER TABLE outreach_attachments
   ADD COLUMN IF NOT EXISTS storage_provider TEXT NOT NULL DEFAULT 'local',
   ADD COLUMN IF NOT EXISTS storage_bucket TEXT;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'outreach_attachment_storage_provider_valid'
-  ) THEN
-    ALTER TABLE outreach_attachments
-      ADD CONSTRAINT outreach_attachment_storage_provider_valid
-      CHECK (storage_provider IN ('local', 'supabase'));
-  END IF;
-END $$;
+ALTER TABLE outreach_attachments
+  DROP CONSTRAINT IF EXISTS outreach_attachment_storage_provider_valid;
+
+ALTER TABLE outreach_attachments
+  ADD CONSTRAINT outreach_attachment_storage_provider_valid
+  CHECK (storage_provider IN ('local', 'supabase', 'local_disk', 'supabase_storage'));
 
 -- ── 2. Provision Private Supabase Storage Bucket for Outreach Attachments ───
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
@@ -53,6 +49,7 @@ CREATE TABLE IF NOT EXISTS worker_schedules (
   job_type         TEXT        PRIMARY KEY,
   display_name     TEXT        NOT NULL,
   description      TEXT        NOT NULL,
+  cron_expression  TEXT        NOT NULL DEFAULT '0 * * * *',
   interval_seconds INTEGER     NOT NULL DEFAULT 3600,
   enabled          BOOLEAN     NOT NULL DEFAULT true,
   last_run_at      TIMESTAMPTZ,
@@ -64,6 +61,9 @@ CREATE TABLE IF NOT EXISTS worker_schedules (
   CONSTRAINT worker_schedule_interval_positive CHECK (interval_seconds >= 60),
   CONSTRAINT worker_schedule_status_valid CHECK (last_status IN ('idle', 'queued', 'running', 'completed', 'failed'))
 );
+
+ALTER TABLE worker_schedules
+  ADD COLUMN IF NOT EXISTS cron_expression TEXT NOT NULL DEFAULT '0 * * * *';
 
 DO $$
 BEGIN
@@ -91,12 +91,13 @@ BEGIN
   END IF;
 END $$;
 
-INSERT INTO worker_schedules (job_type, display_name, description, interval_seconds, enabled) VALUES
-  ('scan_follow_ups',       'Scan Overdue Follow-ups',  'Marks pending follow-ups past due_date as overdue.',                  1800, true),
-  ('mark_overdue_invoices', 'Mark Overdue Invoices',    'Transitions sent/partially_paid invoices past due_date to overdue.', 3600, true),
-  ('monitor_pipeline',      'Monitor Stale Pipeline',   'Detects leads without updates beyond stale threshold.',              3600, true),
-  ('expire_approvals',      'Expire Stale Approvals',   'Marks pending approval_queue records past expires_at as expired.',    1800, true)
-ON CONFLICT (job_type) DO NOTHING;
+INSERT INTO worker_schedules (job_type, display_name, description, cron_expression, interval_seconds, enabled) VALUES
+  ('scan_follow_ups',       'Scan Overdue Follow-ups',  'Marks pending follow-ups past due_date as overdue.',                  '*/15 * * * *', 900,  true),
+  ('mark_overdue_invoices', 'Mark Overdue Invoices',    'Transitions sent/partially_paid invoices past due_date to overdue.', '0 * * * *',    3600, true),
+  ('monitor_pipeline',      'Monitor Stale Pipeline',   'Detects leads without updates beyond stale threshold.',              '0 */4 * * *',  14400, true),
+  ('expire_approvals',      'Expire Stale Approvals',   'Marks pending approval_queue records past expires_at as expired.',    '*/10 * * * *', 600,  true)
+ON CONFLICT (job_type) DO UPDATE SET
+  cron_expression = EXCLUDED.cron_expression;
 
 -- ── 4. Record migration in _schema_migrations ───────────────────────────────
 INSERT INTO _schema_migrations (version, file_name, checksum)

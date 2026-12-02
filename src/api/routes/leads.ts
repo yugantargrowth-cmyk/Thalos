@@ -605,7 +605,7 @@ router.post(
     const { lead: updated } = await crmService.updateLead(
       lead.id,
       {
-        research_status: 'complete',
+        research_status: 'completed',
         verified_claims: enrichment,
         workspace_id: workspaceId,
       },
