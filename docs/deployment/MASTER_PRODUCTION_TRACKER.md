@@ -1,12 +1,12 @@
 # THALOS — Master Production Tracker
 
-**Date:** 2026-12-02 (IST)  
+**Date:** 2026-12-03 (IST)  
 **Target Repository:** `yugantargrowth-cmyk/Thalos`  
-**Target Branch:** `feature/revenue-operations-outreach` (`e40a4ba` pushed base + verified local remediation changes awaiting user push approval)  
+**Target Branch:** `feature/revenue-operations-outreach` (`5952ac4` pushed to `origin` + tracker sync)  
 **Supabase Project:** `bsrwfaltzhrqyjatojgc` (`https://bsrwfaltzhrqyjatojgc.supabase.co`)  
 **Hosting Split:** Vercel (Frontend PWA) + Railway (`thalos-api` + `thalos-worker`) + Supabase (Postgres + Storage)  
-**Overall Deployment Completion:** **25% (6 / 24 verified tasks PASS)**  
-**Code & Local Readiness:** **100% of safely achievable code, migration authoring, build & mocked/smoke verification COMPLETE (0 unresolved code-level blockers)**
+**Overall Deployment Completion:** **29% (7 / 24 verified tasks PASS)**  
+**Code & Local Readiness:** **100% of safely achievable code, migration authoring, GitHub push, build & mocked/smoke verification COMPLETE (0 unresolved code-level blockers)**
 
 > **Scoring Rule:** Only tasks verified with direct evidence in this session are marked `PASS`. Live Supabase SQL execution, Railway/Vercel provisioning, secret entry, git push, and live production E2E remain external user-gated steps.
 
@@ -34,12 +34,11 @@
 3. **Zero-Data-Loss SQL Reconciliation Prepared (Not Executed):**
    - [000_preflight_inspect.sql](file:///D:/thalos-backend-v2/database/migrations/new/000_preflight_inspect.sql), [MASTER_SUPABASE_MIGRATION.sql](file:///D:/thalos-backend-v2/database/migrations/new/MASTER_SUPABASE_MIGRATION.sql) (single-run all-in-one script), individual migrations `000`–`012`, rollback scripts in `database/migrations/new/rollbacks/`, and [README.md](file:///D:/thalos-backend-v2/database/migrations/new/README.md).
    - Railway setup prompt prepared in [RAILWAY_AI_ASSISTANT_PROMPT.md](file:///D:/thalos-backend-v2/docs/deployment/RAILWAY_AI_ASSISTANT_PROMPT.md).
-4. **Pending External Actions (Require User Approval/Access):**
-   - Push updated local branch commits to GitHub.
-   - Run preflight & reconciliation + migrations `001`–`012` in Supabase SQL Editor (`bsrwfaltzhrqyjatojgc`).
-   - Provision Railway env secrets & deploy `thalos-api` + `thalos-worker`.
+4. **Pending External Actions (Require User Cloud Access):**
+   - Run single master SQL script (`MASTER_SUPABASE_MIGRATION.sql`) in Supabase SQL Editor (`bsrwfaltzhrqyjatojgc`).
+   - Provision Railway env secrets & deploy `thalos-api` + `thalos-worker` (prompt ready in `RAILWAY_AI_ASSISTANT_PROMPT.md`).
    - Set Vercel Root Directory = `frontend` + `NEXT_PUBLIC_API_BASE_URL` and redeploy.
-   - Enter/verify live Groq & Supabase connections and run live E2E checks.
+   - Verify live Supabase & Groq connections in Integrations UI and run live E2E checks.
 
 ### Unknowns (Require External Inspection)
 - Exact column schemas and row counts inside the 9 existing v1 tables in live Supabase (`bsrwfaltzhrqyjatojgc`).
@@ -57,7 +56,7 @@
 | `RAIL-01` | Railway | API & Worker runtime/port/health/shutdown verified compiled | **PASS** | Verified in `dist/api/server.js` & `dist/worker/worker.js` smoke test (`0.0.0.0`, `/health`, `/health/ready`, `/ready`, `SIGTERM`) | None | No | Low | None |
 | `VERC-01` | Vercel | Static export (`57/57` pages) & `NEXT_PUBLIC_API_BASE_URL` client | **PASS** | Verified via `npm run build` (`frontend/out` -> `public/`) & [api.ts](file:///D:/thalos-backend-v2/frontend/lib/api.ts) | None | No | Low | None |
 | `INTG-01` | Integrations | Encrypted vault, masked status, live test & `web_search` readiness | **PASS** | Verified in `integrations.test.ts` + `toolDispatcher.ts` + `connectionTester.ts` | None | No | Low | None |
-| `REPO-03` | Repo | Commit & push remediation changes to GitHub | **PENDING** | Working tree has verified local fixes + docs (`git status`) | Approve commit & `git push origin feature/revenue-operations-outreach` | **Yes** | Low | `CODE-01` |
+| `REPO-03` | Repo | Commit & push remediation changes to GitHub | **PASS** | Pushed `e40a4ba..5952ac4` to `origin/feature/revenue-operations-outreach` | None | No | Low | `CODE-01` |
 | `SUPA-01` | Supabase | Run read-only inspection query on live 9 v1 tables | **PENDING** | [000_preflight_inspect.sql](file:///D:/thalos-backend-v2/database/migrations/new/000_preflight_inspect.sql) ready | Execute `000_preflight_inspect.sql` in Supabase SQL Editor | **Yes** | High | None |
 | `SUPA-02` | Supabase | Run zero-data-loss v1 -> v2 reconciliation SQL | **PENDING** | [000_v1_to_v2_reconcile.sql](file:///D:/thalos-backend-v2/database/migrations/new/000_v1_to_v2_reconcile.sql) & rollback prepared | Execute `000_v1_to_v2_reconcile.sql` in Supabase SQL Editor | **Yes** | Critical | `SUPA-01` |
 | `SUPA-03` | Supabase | Apply foundational migrations `001`–`005`, `007`–`009` | **BLOCKED** | 25+ v2 tables missing from live DB | Execute `001`–`005`, `007`–`009` in order | **Yes** | Critical | `SUPA-02` |

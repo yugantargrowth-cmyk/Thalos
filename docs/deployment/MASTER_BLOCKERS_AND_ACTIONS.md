@@ -1,6 +1,6 @@
 # THALOS — Master Blockers, Compatibility Plan & Actions
 
-**Date:** 2026-12-02 (IST)  
+**Date:** 2026-12-03 (IST)  
 **Target Supabase Project:** `bsrwfaltzhrqyjatojgc`  
 **Rule:** Do not execute destructive SQL (`DROP`/`TRUNCATE`) or expose any keys/secrets.
 
@@ -29,15 +29,15 @@ All code, build, and schema-compatibility bugs identified in our audit have been
    - **Evidence:** Only `approvals`, `audit_log`, `chat_messages`, `clients`, `finance_entries`, `knowledge_chunks`, `leads`, `system_settings`, `thalos_sessions` exist.
    - **Exact Action:** Follow Section 3 below in Supabase SQL Editor for `bsrwfaltzhrqyjatojgc`.
 
-2. **`EXT-02` (High): Local Remediation Commits Not Yet Pushed to GitHub**
-   - **Status:** `PENDING` (Awaiting explicit user approval)
-   - **Evidence:** Local `feature/revenue-operations-outreach` has verified remediation fixes, updated `public/`, new tests, and SQL reconciliation scripts.
-   - **Exact Action:** Approve commit & push to `origin/feature/revenue-operations-outreach` so Railway & Vercel build the latest code.
+2. **`EXT-02` (High): Local Remediation Commits Pushed to GitHub (`RESOLVED`)**
+   - **Status:** `PASS` (`5952ac4` pushed to `origin/feature/revenue-operations-outreach`)
+   - **Evidence:** `git push origin feature/revenue-operations-outreach` exited `0` (`e40a4ba..5952ac4`).
+   - **Exact Action:** Done — Railway & Vercel now see the latest code.
 
 3. **`EXT-03` (Critical): Railway Production Secrets & Service Deployment**
-   - **Status:** `BLOCKED` (Externally gated on `EXT-01`, `EXT-02`, and Railway env config)
+   - **Status:** `BLOCKED` (Externally gated on `EXT-01` and Railway env config)
    - **Evidence:** `validateConfig()` intentionally halts production boot if dev defaults remain for `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `JWT_SECRET`, `OWNER_PIN_HASH`, or `CREDENTIAL_MASTER_KEY`.
-   - **Exact Action:** Configure both `thalos-api` and `thalos-worker` in Railway per [RAILWAY_AND_VERCEL_SETUP.md](file:///D:/thalos-backend-v2/docs/deployment/RAILWAY_AND_VERCEL_SETUP.md).
+   - **Exact Action:** Paste [RAILWAY_AI_ASSISTANT_PROMPT.md](file:///D:/thalos-backend-v2/docs/deployment/RAILWAY_AI_ASSISTANT_PROMPT.md) into Railway AI Assistant and configure both `thalos-api` and `thalos-worker` per [RAILWAY_AND_VERCEL_SETUP.md](file:///D:/thalos-backend-v2/docs/deployment/RAILWAY_AND_VERCEL_SETUP.md).
 
 4. **`EXT-04` (Critical): Vercel Root Directory (`frontend`) & `NEXT_PUBLIC_API_BASE_URL`**
    - **Status:** `BLOCKED` (Externally gated on Vercel Dashboard + `EXT-03` API URL)
