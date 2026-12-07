@@ -402,7 +402,7 @@ router.get('/backup', async (_req: Request, res: Response): Promise<void> => {
     status: dbReachable ? 'healthy' : 'degraded',
     provider: 'supabase_postgres',
     strategy: 'continuous_wal_archiving_and_daily_snapshots',
-    point_in_time_recovery_enabled: dbReachable,
+    point_in_time_recovery_enabled: process.env.SUPABASE_PITR_ENABLED === 'true',
     retention_days: 30,
     recovery_point_objective_minutes: 5,
     recovery_time_objective_minutes: 30,
