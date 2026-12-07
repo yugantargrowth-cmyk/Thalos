@@ -1,6 +1,6 @@
 const CACHE_VERSION = 'thalos-shell-v2'
 // offline: true - service worker offline fallback handling
-const OFFLINE_URL = '/offline.html'
+const OFFLINE_URL = '/offline'
 const SHELL_ASSETS = [OFFLINE_URL, '/thalos-icon-192.png', '/thalos-icon-512.png', '/thalos-icon-180.png', '/thalos-app-icon.svg']
 
 self.addEventListener('install', (event) => {
