@@ -390,24 +390,31 @@ export class WorkerService {
     if (!handler) {
       logger.warn('No handler for job type', { job_type: job.job_type, job_id: job.id });
       const isDeadLetter = job.attempt >= job.max_attempts;
-      await supabase.from('jobs').update({
+      const { error: noHandlerUpdateErr } = await supabase.from('jobs').update({
         status: isDeadLetter ? 'dead_letter' : 'failed',
         error: `No handler registered for job type: ${job.job_type}`,
         completed_at: new Date().toISOString(),
         dead_letter_at: isDeadLetter ? new Date().toISOString() : null,
         dead_letter_reason: isDeadLetter ? `Max attempts reached: No handler registered for job type: ${job.job_type}` : null,
       }).eq('id', job.id);
+      if (noHandlerUpdateErr) {
+        logger.error('Failed to persist missing-handler job status', { job_id: job.id, error: noHandlerUpdateErr.message });
+      }
       return;
     }
 
     try {
       await handler(job.payload);
-      await supabase.from('jobs').update({
+      const { error: completeErr } = await supabase.from('jobs').update({
         status: 'completed',
         result: { completed_at: new Date().toISOString() },
         completed_at: new Date().toISOString(),
       }).eq('id', job.id);
-      logger.info('Job completed', { job_type: job.job_type, job_id: job.id, attempt: job.attempt });
+      if (completeErr) {
+        logger.error('Failed to mark job completed in DB', { job_id: job.id, error: completeErr.message });
+      } else {
+        logger.info('Job completed', { job_type: job.job_type, job_id: job.id, attempt: job.attempt });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.error('Job failed', { job_id: job.id, job_type: job.job_type, error: msg, attempt: job.attempt });
@@ -422,7 +429,7 @@ export class WorkerService {
       });
 
       if (!decision.willRetry) {
-        await supabase.from('jobs').update({
+        const { error: failUpdateErr } = await supabase.from('jobs').update({
           status: decision.nextStatus,
           error: msg.slice(0, 1000),
           worker_id: null,
@@ -433,8 +440,11 @@ export class WorkerService {
             ? `Exceeded max attempts (${job.attempt}/${job.max_attempts}): ${classification.reason}`
             : null,
         }).eq('id', job.id);
+        if (failUpdateErr) {
+          logger.error('Failed to persist failed/dead-letter job status', { job_id: job.id, error: failUpdateErr.message });
+        }
       } else {
-        await supabase.from('jobs').update({
+        const { error: retryUpdateErr } = await supabase.from('jobs').update({
           status: 'queued',
           error: msg.slice(0, 1000),
           worker_id: null,
@@ -442,6 +452,9 @@ export class WorkerService {
           next_attempt_at: new Date(Date.now() + decision.backoffDelayMs).toISOString(),
           completed_at: null,
         }).eq('id', job.id);
+        if (retryUpdateErr) {
+          logger.error('Failed to persist job retry status', { job_id: job.id, error: retryUpdateErr.message });
+        }
       }
     }
   }
@@ -574,24 +587,27 @@ export class WorkerService {
   private async scanFollowUps(_payload: Record<string, unknown>): Promise<void> {
     const supabase = getSupabase();
     const today = new Date().toISOString().split('T')[0];
-    await supabase.from('follow_ups')
+    const { error } = await supabase.from('follow_ups')
       .update({ status: 'overdue' })
       .eq('status', 'pending')
       .lt('due_date', today);
+    if (error) throw new Error(`scan_follow_ups failed: ${error.message}`);
   }
 
   private async markOverdueInvoices(_payload: Record<string, unknown>): Promise<void> {
     const supabase = getSupabase();
     const today = new Date().toISOString().split('T')[0];
-    await supabase.from('invoices')
+    const { error } = await supabase.from('invoices')
       .update({ status: 'overdue' })
       .in('status', ['sent', 'partially_paid'])
       .lt('due_date', today);
+    if (error) throw new Error(`mark_overdue_invoices failed: ${error.message}`);
   }
 
   private async expireApprovals(_payload: Record<string, unknown>): Promise<void> {
     const supabase = getSupabase();
-    await supabase.rpc('expire_approvals');
+    const { error } = await supabase.rpc('expire_approvals');
+    if (error) throw new Error(`expire_approvals failed: ${error.message}`);
   }
 
   public async monitorPipeline(payload: Record<string, unknown>): Promise<void> {

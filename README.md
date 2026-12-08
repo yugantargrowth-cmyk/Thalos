@@ -2,10 +2,10 @@
 **Agentic AI Business Operating System — Yugantar Growth**
 
 ## Stack
-- **Runtime:** Node.js 20+ / TypeScript ESM
+- **Runtime:** Node.js 22.12+ / 24 LTS (`.nvmrc` pinned to `24.15.0`) / TypeScript ESM
 - **API:** Express + Helmet + CORS + Rate limiting
 - **Database:** Supabase (PostgreSQL + pgvector)
-- **LLM:** Groq (primary) → Gemini (quality/fallback) → Cloudflare Workers AI (last resort)
+- **LLM:** Groq (fast) → Gemini (quality/embeddings) → OpenAI → Cloudflare Workers AI (chat-only fallback)
 - **Search:** SearXNG self-hosted → Tavily fallback
 - **Email:** Resend
 - **Worker:** Durable job queue with `FOR UPDATE SKIP LOCKED`
@@ -15,7 +15,7 @@
 ## Setup
 
 ### 1. Prerequisites
-- Node.js 20+
+- Node.js 22.12+ (24 LTS recommended; `.nvmrc` = `24.15.0`)
 - A Supabase project (free tier works)
 - At least one LLM API key (Groq free tier recommended to start)
 
@@ -43,15 +43,12 @@ openssl rand -hex 32
 ```
 
 ### 4. Run database migrations
-Run each file in order against your Supabase project using the SQL editor:
+See [`database/migrations/new/README.md`](database/migrations/new/README.md) for the authoritative canonical deployment sequence (`000`–`012`, plus optional manual `013`–`014`) or `database/migrations/new/MASTER_SUPABASE_MIGRATION.sql` for single-run Supabase SQL Editor deployment.
+To inspect the migration plan and verify checksums locally:
+```bash
+node scripts/migrate.js --dry-run
 ```
-database/migrations/001_extensions_and_config.sql
-database/migrations/002_agents_and_workflows.sql
-database/migrations/003_business_layer.sql
-database/migrations/004_finance.sql
-database/migrations/005_knowledge_integrations_audit.sql
-```
-Run `006_vector_index.sql` **only after** you have ingested documents.
+Run `006_vector_index.sql` (`CREATE INDEX ... ivfflat`) **only after** you have ingested dimensioned embeddings.
 
 ### 5. Configure provider keys
 Start the API, then set your first API key via the Integrations endpoint:
@@ -89,11 +86,11 @@ src/
 ├── api/
 │   ├── server.ts           # Express app bootstrap
 │   ├── middleware/         # Auth, rate limiting, error handler
-│   └── routes/             # auth, leads, clients, finance, knowledge,
-│                           # integrations, approvals, intelligence, system
+│   └── routes/             # auth, approvals, clients, finance, followUps, integrations,
+│                           # intelligence, knowledge, leads, outreach, projects, system, tasks
 ├── intelligence/
 │   ├── orchestrator.ts     # THALOS intent routing + agent delegation
-│   ├── llmClient.ts        # Groq → Gemini → Cloudflare fallback chain
+│   ├── llmClient.ts        # Groq → Gemini → OpenAI → Cloudflare fallback chain
 │   └── brief.ts            # Daily brief generator
 ├── execution/
 │   ├── toolDispatcher.ts   # Permission check + handler routing
@@ -139,7 +136,7 @@ src/
 
 ## Tests
 ```bash
-npm test                 # Run all 113 automated unit, security, API, and worker tests
+npm test                 # Run the full Vitest suite (unit, API, integration, security, worker, E2E)
 npm run test:unit        # Unit tests
 npm run test:api         # API tests
 npm run test:security    # Security and SSRF tests

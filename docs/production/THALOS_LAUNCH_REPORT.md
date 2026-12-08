@@ -189,7 +189,7 @@
 ## 15. Required Human Actions
 
 1. **Supply a Valid Groq API Key (and optional Gemini/Tavily/Resend keys):**
-   - Log in at `https://thalos-eosin.vercel.app` using your founder PIN (`THALOS_PIN`), open **Execution & Settings → Integrations**, save and test a valid **Groq** API key (and optionally **Gemini** for embeddings, **Tavily** for web search, **Resend** for outbound email), or update `GROQ_API_KEY` in Railway (`Thalos` + `thalos-worker`).
+   - Log in at `https://thalos-eosin.vercel.app` using your founder PIN (verified against `OWNER_PIN_HASH`), open **Execution & Settings → Integrations**, save and test a valid **Groq** API key (and optionally **Gemini** for embeddings, **Tavily** for web search, **Resend** for outbound email), or update `GROQ_API_KEY` in Railway (`Thalos` + `thalos-worker`).
 2. **Optional Vercel Team Domain Setting:**
    - Use `https://thalos-eosin.vercel.app` directly (already live and CORS-enabled), or disable Vercel Deployment Protection on `thalos` if you want `https://thalos-shlok-pandya-s-projects.vercel.app` publicly accessible without Vercel login.
 3. **Commit/Sync Remaining Pre-Existing Recovery Docs (When Ready):**

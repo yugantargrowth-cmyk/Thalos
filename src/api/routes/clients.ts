@@ -25,6 +25,11 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
 });
 
 router.get('/:id', param('id').isUUID(), async (req: Request, res: Response): Promise<void> => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    res.status(400).json({ error: 'Invalid client ID', details: errors.array() });
+    return;
+  }
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('clients')
@@ -76,6 +81,11 @@ router.patch(
   '/:id',
   param('id').isUUID(),
   async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Invalid client ID', details: errors.array() });
+      return;
+    }
     const allowed = ['business_name','contact_name','email','monthly_value','status','packages','notes','tags','deliverable_tracker'];
     const updates: Record<string, unknown> = {};
     for (const f of allowed) if (req.body[f] !== undefined) updates[f] = req.body[f];

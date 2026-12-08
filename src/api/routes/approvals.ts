@@ -121,13 +121,24 @@ router.post(
     // Optionally execute immediately
     const executeNow = req.body.execute_immediately !== false; // default true
     if (executeNow) {
-      const execResult = await executeApprovedAction(approval);
-      await supabase.from('approval_queue').update({
+      let execResult;
+      try {
+        execResult = await executeApprovedAction(approval);
+      } catch (execErr) {
+        const msg = execErr instanceof Error ? execErr.message : String(execErr);
+        execResult = { success: false, summary: `Execution failed: ${msg}`, error: msg };
+      }
+
+      const { error: finalUpdateErr } = await supabase.from('approval_queue').update({
         status: execResult.success ? 'completed' : 'failed',
         executed_at: new Date().toISOString(),
         execution_result: execResult.summary,
         execution_evidence: execResult.evidence ?? null,
       }).eq('id', req.params.id);
+
+      if (finalUpdateErr) {
+        throw new AppError(500, `Approval executed (${execResult.success ? 'completed' : 'failed'}) but failed to persist final status: ${finalUpdateErr.message}`);
+      }
 
       res.json({
         approval_id: req.params.id,

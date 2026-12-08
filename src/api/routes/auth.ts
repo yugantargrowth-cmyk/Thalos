@@ -39,6 +39,11 @@ router.post(
       return;
     }
 
+    if (!/^\$2[aby]\$\d{2}\$.{20,}$/.test(pinHash)) {
+      res.status(503).json({ error: 'Auth configuration error — regenerate OWNER_PIN_HASH' });
+      return;
+    }
+
     // bcrypt compare — constant-time, safe against timing attacks
     let valid = false;
     try {

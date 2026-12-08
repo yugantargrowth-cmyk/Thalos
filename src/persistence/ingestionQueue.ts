@@ -123,6 +123,7 @@ export async function processIngestionJob(payload: Record<string, unknown>): Pro
     // Embed and persist each chunk
     const EMBEDDING_MODEL = 'text-embedding-004';
     let indexed = 0;
+    let embeddedCount = 0;
 
     for (let i = 0; i < chunks.length; i++) {
       try {
@@ -136,6 +137,7 @@ export async function processIngestionJob(payload: Record<string, unknown>): Pro
           embedding_model: EMBEDDING_MODEL,
         });
         indexed++;
+        embeddedCount++;
       } catch (embErr) {
         logger.warn('Chunk embedding failed — storing without vector (FTS fallback)', {
           doc_id: docId,
@@ -155,8 +157,8 @@ export async function processIngestionJob(payload: Record<string, unknown>): Pro
 
     await documentRepository.updateStatus(docId, 'indexed', {
       char_count: text.length,
-      embedding_model: EMBEDDING_MODEL,
-      embedding_dimensions: 768,
+      embedding_model: embeddedCount > 0 ? EMBEDDING_MODEL : 'fts_only',
+      embedding_dimensions: embeddedCount > 0 ? 768 : undefined,
     });
 
     // Supersede previous version if specified

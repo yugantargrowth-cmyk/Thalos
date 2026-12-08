@@ -12,12 +12,28 @@ DELETE FROM integrations WHERE integration_id IN ('supabase', 'openai');
 DROP INDEX IF EXISTS tool_executions_idempotency_idx;
 ALTER TABLE tool_executions DROP COLUMN IF EXISTS idempotency_key;
 
+CREATE OR REPLACE FUNCTION expire_approvals()
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE v_count INTEGER;
+BEGIN
+  WITH expired AS (
+    UPDATE approval_queue SET status = 'expired'
+    WHERE status = 'pending' AND expires_at < now()
+    RETURNING id
+  )
+  SELECT count(*) INTO v_count FROM expired;
+  RETURN v_count;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS approval_queue_updated_at ON approval_queue;
 DROP INDEX IF EXISTS approval_queue_workspace_idx;
 ALTER TABLE approval_queue DROP CONSTRAINT IF EXISTS approval_risk_level_valid;
 ALTER TABLE approval_queue
   DROP COLUMN IF EXISTS reason,
   DROP COLUMN IF EXISTS risk_level,
-  DROP COLUMN IF EXISTS workspace_id;
+  DROP COLUMN IF EXISTS workspace_id,
+  DROP COLUMN IF EXISTS updated_at;
 
 DROP INDEX IF EXISTS documents_workspace_idx;
 ALTER TABLE documents

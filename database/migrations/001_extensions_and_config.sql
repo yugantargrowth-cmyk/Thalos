@@ -53,8 +53,11 @@ CREATE TABLE IF NOT EXISTS tax_rates (
 
 -- Current India GST — 18% from 2017; adjust as needed
 INSERT INTO tax_rates (jurisdiction, rate_type, rate_percent, effective_from, description)
-VALUES ('IN', 'GST', 18.0000, '2017-07-01', 'India GST standard rate — verify before use. LEGAL/ACCOUNTING DISCLAIMER: Tax calculations are for internal reference only. Consult a qualified CA for compliance.')
-ON CONFLICT DO NOTHING;
+SELECT 'IN', 'GST', 18.0000, '2017-07-01', 'India GST standard rate — verify before use. LEGAL/ACCOUNTING DISCLAIMER: Tax calculations are for internal reference only. Consult a qualified CA for compliance.'
+WHERE NOT EXISTS (
+  SELECT 1 FROM tax_rates
+  WHERE jurisdiction = 'IN' AND rate_type = 'GST' AND effective_from = '2017-07-01'
+);
 
 COMMENT ON TABLE tax_rates IS 'Tax rate configuration. DISCLAIMER: These rates are for internal reference only and do not constitute tax advice. Always verify with a qualified accountant.';
 
@@ -73,7 +76,9 @@ ALTER TABLE system_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tax_rates     ENABLE ROW LEVEL SECURITY;
 
 -- Only service role can access these tables (all browser access is blocked)
+DROP POLICY IF EXISTS "service_role_only" ON system_config;
 CREATE POLICY "service_role_only" ON system_config
   USING (auth.role() = 'service_role');
+DROP POLICY IF EXISTS "service_role_only" ON tax_rates;
 CREATE POLICY "service_role_only" ON tax_rates
   USING (auth.role() = 'service_role');

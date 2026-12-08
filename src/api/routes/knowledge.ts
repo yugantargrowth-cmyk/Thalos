@@ -129,6 +129,11 @@ router.get('/documents', async (req: Request, res: Response): Promise<void> => {
 
 // ── Get document status ───────────────────────────────────────
 router.get('/documents/:id', param('id').isUUID(), async (req: Request, res: Response): Promise<void> => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    res.status(400).json({ error: 'Invalid document ID', details: errors.array() });
+    return;
+  }
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('documents')

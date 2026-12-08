@@ -40,6 +40,31 @@ export function errorHandler(
     return;
   }
 
+  // Handle Multer upload errors cleanly
+  if (err.name === 'MulterError') {
+    const code = (err as { code?: string }).code;
+    if (code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({
+        error: 'Uploaded file exceeds maximum allowed size',
+        correlationId,
+      });
+      return;
+    }
+    res.status(400).json({
+      error: err.message || 'Invalid file upload',
+      correlationId,
+    });
+    return;
+  }
+
+  if (err.message && (err.message.startsWith('Unsupported file type') || err.message.startsWith('Unsupported media type'))) {
+    res.status(400).json({
+      error: err.message,
+      correlationId,
+    });
+    return;
+  }
+
   // Handle body parser payload too large
   if ('type' in err && (err as { type: string }).type === 'entity.too.large') {
     res.status(413).json({

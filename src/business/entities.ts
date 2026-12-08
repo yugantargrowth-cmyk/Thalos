@@ -79,7 +79,7 @@ export interface ClientEntity {
 }
 
 // ── Project & Task Entities ───────────────────────────────────
-export const PROJECT_STATUSES = ['active', 'in_progress', 'completed', 'blocked', 'cancelled'] as const;
+export const PROJECT_STATUSES = ['planning', 'active', 'on_hold', 'completed', 'cancelled'] as const;
 export type ProjectStatus = typeof PROJECT_STATUSES[number];
 
 export interface ProjectEntity {
@@ -95,7 +95,7 @@ export interface ProjectEntity {
   updated_at: string;
 }
 
-export const TASK_STATUSES = ['todo', 'in_progress', 'completed', 'blocked'] as const;
+export const TASK_STATUSES = ['todo', 'in_progress', 'blocked', 'review', 'completed', 'cancelled'] as const;
 export type TaskStatus = typeof TASK_STATUSES[number];
 
 export interface TaskEntity {
@@ -104,7 +104,7 @@ export interface TaskEntity {
   client_id?: string | null;
   title: string;
   status: TaskStatus;
-  priority?: 'low' | 'medium' | 'high' | 'urgent';
+  priority?: 'low' | 'medium' | 'high' | 'critical' | 'urgent';
   due_date?: string | null;
   completed_date?: string | null;
   assigned_agent?: string | null;
@@ -169,7 +169,7 @@ export interface PaymentEntity {
   created_at: string;
 }
 
-export const PROPOSAL_STATUSES = ['draft', 'approved', 'sent', 'accepted', 'rejected', 'expired'] as const;
+export const PROPOSAL_STATUSES = ['draft', 'approved', 'sent', 'accepted', 'rejected', 'expired', 'invoiced'] as const;
 export type ProposalStatus = typeof PROPOSAL_STATUSES[number];
 
 export interface ProposalEntity {

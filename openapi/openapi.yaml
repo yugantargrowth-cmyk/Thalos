@@ -1,0 +1,242 @@
+openapi: 3.0.3
+info:
+  title: THALOS — Agentic AI Business Operating System API
+  version: 1.0.0
+  description: >
+    Canonical REST API specification for THALOS (Yugantar Growth).
+    All /api/* routes except /api/auth/* and /api/health* require Bearer JWT authentication.
+servers:
+  - url: https://thalos-production-2ef5c893.up.railway.app
+    description: Railway Production API
+  - url: http://localhost:3000
+    description: Local Development API
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      summary: Liveness check
+      security: []
+      responses:
+        '200':
+          description: Service alive
+  /health/ready:
+    get:
+      summary: Readiness check (vault + Supabase connectivity)
+      security: []
+      responses:
+        '200':
+          description: Service ready
+        '503':
+          description: Dependency not ready
+  /api/auth/status:
+    get:
+      summary: Auth configuration status (unauthenticated)
+      security: []
+      responses:
+        '200':
+          description: Auth status
+  /api/auth/login:
+    post:
+      summary: Authenticate with founder PIN (OWNER_PIN_HASH bcrypt)
+      security: []
+      responses:
+        '200':
+          description: JWT issued
+        '401':
+          description: Invalid PIN
+        '503':
+          description: Auth not configured
+  /api/auth/refresh:
+    post:
+      summary: Refresh Bearer JWT
+      responses:
+        '200':
+          description: New JWT issued
+  /api/auth/me:
+    get:
+      summary: Current authenticated principal
+      responses:
+        '200':
+          description: Principal metadata
+  /api/intelligence/chat:
+    post:
+      summary: Orchestrated founder chat with tool calling and memory
+      responses:
+        '200':
+          description: Orchestrator response
+  /api/intelligence/brief:
+    get:
+      summary: Daily founder intelligence brief
+      responses:
+        '200':
+          description: Brief payload
+  /api/leads:
+    get:
+      summary: List leads
+      responses:
+        '200':
+          description: Leads list
+    post:
+      summary: Create lead
+      responses:
+        '201':
+          description: Lead created
+  /api/leads/import:
+    post:
+      summary: Import leads from CSV/XLSX
+      responses:
+        '200':
+          description: Import summary
+  /api/outreach/campaigns:
+    get:
+      summary: List outreach campaigns
+      responses:
+        '200':
+          description: Campaigns list
+  /api/outreach/messages/{id}/submit-approval:
+    post:
+      summary: Submit outreach message to approval queue
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Queued for approval
+  /api/follow-ups:
+    get:
+      summary: List follow-ups
+      responses:
+        '200':
+          description: Follow-ups list
+  /api/clients:
+    get:
+      summary: List clients
+      responses:
+        '200':
+          description: Clients list
+    post:
+      summary: Create client
+      responses:
+        '201':
+          description: Client created
+  /api/projects:
+    get:
+      summary: List projects
+      responses:
+        '200':
+          description: Projects list
+  /api/tasks:
+    get:
+      summary: List tasks
+      responses:
+        '200':
+          description: Tasks list
+  /api/finance/proposals:
+    get:
+      summary: List proposals
+      responses:
+        '200':
+          description: Proposals list
+  /api/finance/invoices:
+    get:
+      summary: List invoices
+      responses:
+        '200':
+          description: Invoices list
+  /api/finance/summary:
+    get:
+      summary: Finance summary
+      responses:
+        '200':
+          description: Finance summary
+  /api/knowledge/upload:
+    post:
+      summary: Upload and queue document for RAG ingestion
+      responses:
+        '201':
+          description: Document queued
+  /api/knowledge/search:
+    post:
+      summary: Hybrid FTS + Vector RRF knowledge search
+      responses:
+        '200':
+          description: Search results with citations
+  /api/integrations:
+    get:
+      summary: List integrations and masked credential status
+      responses:
+        '200':
+          description: Integrations list
+  /api/integrations/settings:
+    post:
+      summary: Save integration credentials in encrypted vault/DB
+      responses:
+        '200':
+          description: Settings saved
+  /api/integrations/{integrationId}/test:
+    post:
+      summary: Test live connection for an integration
+      parameters:
+        - name: integrationId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Connection test result
+  /api/approvals:
+    get:
+      summary: List approval queue items
+      responses:
+        '200':
+          description: Approvals list
+  /api/approvals/{id}/approve:
+    post:
+      summary: Atomically approve and optionally execute an approval item
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Approval processed
+  /api/approvals/{id}/reject:
+    post:
+      summary: Reject an approval item with reason
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Approval rejected
+  /api/system/health:
+    get:
+      summary: Detailed system health across DB, queue, approvals, and integrations
+      responses:
+        '200':
+          description: System health
+  /api/system/backup:
+    get:
+      summary: Backup and PITR telemetry
+      responses:
+        '200':
+          description: Backup telemetry

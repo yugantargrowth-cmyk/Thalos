@@ -92,6 +92,11 @@ export class PortfolioService {
       supabase.from('payments').select('amount'),
     ]);
 
+    if (leadsRes.error) throw new Error(`Failed to load leads for portfolio summary: ${leadsRes.error.message}`);
+    if (clientsRes.error) throw new Error(`Failed to load clients for portfolio summary: ${clientsRes.error.message}`);
+    if (projectsRes.error) throw new Error(`Failed to load projects for portfolio summary: ${projectsRes.error.message}`);
+    if (paymentsRes.error) throw new Error(`Failed to load payments for portfolio summary: ${paymentsRes.error.message}`);
+
     const leads = leadsRes.data ?? [];
     const clients = clientsRes.data ?? [];
     const projects = projectsRes.data ?? [];

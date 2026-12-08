@@ -353,6 +353,11 @@ router.post(
   '/messages/:id/submit-approval',
   param('id').isUUID(),
   async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Invalid message ID', details: errors.array() });
+      return;
+    }
     try {
       const message = await outreachService.submitMessageForApproval(
         req.params.id as string,
@@ -372,6 +377,11 @@ router.post(
   approvalLimiter,
   param('id').isUUID(),
   async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Invalid message ID', details: errors.array() });
+      return;
+    }
     try {
       const message = await outreachService.approveMessage(
         req.params.id as string,
@@ -390,6 +400,11 @@ router.post(
   '/messages/:id/open-whatsapp',
   param('id').isUUID(),
   async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Invalid message ID', details: errors.array() });
+      return;
+    }
     try {
       const result = await outreachService.openWhatsApp(
         req.params.id as string,
@@ -409,6 +424,11 @@ router.post(
   param('id').isUUID(),
   body('notes').optional().isString().trim(),
   async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return;
+    }
     try {
       const message = await outreachService.markContacted(
         req.params.id as string,

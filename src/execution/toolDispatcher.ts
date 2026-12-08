@@ -251,7 +251,7 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
         .maybeSingle();
 
       if (integ) lastStatus = integ.status;
-      if (!integ || readyStatuses.includes(integ.status)) {
+      if (integ && readyStatuses.includes(integ.status)) {
         anyReady = true;
         break;
       }
@@ -378,7 +378,41 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
     const approvalPayload = { tool_id: req.tool_id, inputs: req.inputs };
     const payloadHash = hashApprovalPayload(approvalPayload);
 
-    const { data: approval } = await supabase.from('approval_queue').insert({
+    // Prevent duplicate pending approval requests for the same payload
+    try {
+      const { data: existingApproval } = await supabase
+        .from('approval_queue')
+        .select('id, expires_at')
+        .eq('status', 'pending')
+        .eq('payload_hash', payloadHash)
+        .limit(1)
+        .maybeSingle();
+
+      if (
+        existingApproval?.id &&
+        (!existingApproval.expires_at || new Date(existingApproval.expires_at) > new Date())
+      ) {
+        if (execId) {
+          await supabase.from('tool_executions').update({
+            status: 'completed',
+            output: { queued_for_approval: true, approval_id: existingApproval.id, deduplicated: true },
+            evidence: `Reused pending approval: ${existingApproval.id}`,
+            completed_at: new Date().toISOString(),
+            duration_ms: Date.now() - start,
+          }).eq('id', execId);
+        }
+        return makeResult({
+          success: true,
+          queued_for_approval: true,
+          approval_id: existingApproval.id,
+          evidence: `Reused pending approval: ${existingApproval.id}`,
+        });
+      }
+    } catch {
+      // Proceed to insert if duplicate check query is unsupported in a mock
+    }
+
+    const { data: approval, error: approvalError } = await supabase.from('approval_queue').insert({
       action: `${tool.display_name} by ${req.agent_id}`,
       agent: req.agent_id,
       target_name: (req.inputs.target_name as string) ?? req.tool_id,
@@ -387,11 +421,44 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
       workflow_run_id: req.workflow_run_id ?? null,
     }).select().single();
 
+    if (approvalError || !approval?.id) {
+      const errMsg = approvalError?.message
+        ? `Failed to queue approval: ${approvalError.message}`
+        : 'Failed to queue approval: no approval record returned';
+      logger.error('Approval queue insertion failed', {
+        tool_id: req.tool_id,
+        agent_id: req.agent_id,
+        error: errMsg,
+        correlation_id: req.correlation_id,
+      });
+
+      if (execId) {
+        await supabase.from('tool_executions').update({
+          status: 'failed',
+          error: errMsg,
+          completed_at: new Date().toISOString(),
+          duration_ms: Date.now() - start,
+        }).eq('id', execId);
+      }
+
+      await audit({
+        event_type: 'tool.failed',
+        agent: req.agent_id,
+        description: `${tool.display_name} approval queuing failed: ${errMsg}`,
+        metadata: { tool_id: req.tool_id, error: errMsg, correlation_id: req.correlation_id },
+      });
+
+      return makeResult({
+        success: false,
+        error: errMsg,
+      });
+    }
+
     if (execId) {
       await supabase.from('tool_executions').update({
         status: 'completed',
-        output: { queued_for_approval: true, approval_id: approval?.id },
-        evidence: `Queued for approval: ${approval?.id}`,
+        output: { queued_for_approval: true, approval_id: approval.id },
+        evidence: `Queued for approval: ${approval.id}`,
         completed_at: new Date().toISOString(),
         duration_ms: Date.now() - start,
       }).eq('id', execId);
@@ -400,8 +467,8 @@ export async function executeTool(req: ToolCallRequest): Promise<ToolResult> {
     return makeResult({
       success: true,
       queued_for_approval: true,
-      approval_id: approval?.id,
-      evidence: `Queued for approval: ${approval?.id}`,
+      approval_id: approval.id,
+      evidence: `Queued for approval: ${approval.id}`,
     });
   }
 

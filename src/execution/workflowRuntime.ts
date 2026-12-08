@@ -1,7 +1,7 @@
-import crypto from 'crypto';
 import { getSupabase } from '../lib/supabase.js';
 import { logger } from '../lib/logger.js';
 import { audit } from '../lib/audit.js';
+import { hashApprovalPayload } from '../lib/hash.js';
 import { executeTool } from './toolDispatcher.js';
 
 export interface WorkflowStep {
@@ -547,36 +547,57 @@ export class WorkflowRuntime {
       // Check if step requires human approval
       const isApprovalGate = readyStep.type === 'human_approval' || readyStep.requires_approval === true;
       if (isApprovalGate && !stepsCompleted.includes(readyStep.step)) {
-        const payloadStr = JSON.stringify({
+        const approvalPayload = {
           workflow_run_id: run.id,
           step: readyStep.step,
           workflow_id: definition.workflow_id,
           inputs: run.input_data,
-        });
-        const payloadHash = crypto.createHash('sha256').update(payloadStr).digest('hex');
+        };
+        const payloadHash = hashApprovalPayload(approvalPayload);
 
-        const { data: approval } = await supabase
+        const { data: approval, error: approvalError } = await supabase
           .from('approval_queue')
           .insert({
             action: `Workflow step '${readyStep.step}' in ${definition.display_name}`,
             agent: readyStep.agent ?? 'system',
             target_name: readyStep.step,
-            payload: {
-              workflow_run_id: run.id,
-              step: readyStep.step,
-              inputs: run.input_data,
-            },
+            payload: approvalPayload,
             payload_hash: payloadHash,
             workflow_run_id: run.id,
           })
           .select('id')
           .single();
 
+        if (approvalError || !approval?.id) {
+          const errMsg = approvalError?.message
+            ? `Failed to queue workflow approval: ${approvalError.message}`
+            : 'Failed to queue workflow approval: no approval record returned';
+          await supabase
+            .from('workflow_runs')
+            .update({
+              status: 'failed',
+              error: errMsg,
+              completed_at: new Date().toISOString(),
+            })
+            .eq('id', run.id);
+
+          return {
+            runId: run.id,
+            workflowId: definition.workflow_id,
+            runNumber: Number(run.run_number ?? 1),
+            status: 'failed',
+            stepsCompleted,
+            stepsFailed: [...stepsFailed, readyStep.step],
+            outputData,
+            error: errMsg,
+          };
+        }
+
         await supabase
           .from('workflow_runs')
           .update({
             status: 'awaiting_approval',
-            approval_id: approval?.id ?? null,
+            approval_id: approval.id,
             current_step: readyStep.step,
           })
           .eq('id', run.id);
@@ -587,7 +608,7 @@ export class WorkflowRuntime {
           entity_id: run.id,
           actor: 'system',
           description: `Workflow run #${run.run_number} paused for approval on step '${readyStep.step}'`,
-          metadata: { approval_id: approval?.id, correlation_id: correlationId },
+          metadata: { approval_id: approval.id, correlation_id: correlationId },
         });
 
         return {

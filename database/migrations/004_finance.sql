@@ -44,15 +44,17 @@ CREATE TABLE IF NOT EXISTS proposals (
   ))
 );
 
-CREATE INDEX proposals_lead_idx ON proposals(lead_id);
-CREATE INDEX proposals_client_idx ON proposals(client_id);
-CREATE INDEX proposals_status_idx ON proposals(status);
+CREATE INDEX IF NOT EXISTS proposals_lead_idx ON proposals(lead_id);
+CREATE INDEX IF NOT EXISTS proposals_client_idx ON proposals(client_id);
+CREATE INDEX IF NOT EXISTS proposals_status_idx ON proposals(status);
 
+DROP TRIGGER IF EXISTS proposals_updated_at ON proposals;
 CREATE TRIGGER proposals_updated_at
   BEFORE UPDATE ON proposals
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE proposals ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON proposals;
 CREATE POLICY "service_role_only" ON proposals USING (auth.role() = 'service_role');
 
 -- ── Invoice Number Sequence ───────────────────────────────────
@@ -111,15 +113,17 @@ CREATE TABLE IF NOT EXISTS invoices (
   ))
 );
 
-CREATE INDEX invoices_client_idx ON invoices(client_id);
-CREATE INDEX invoices_status_idx ON invoices(status);
-CREATE INDEX invoices_due_date_idx ON invoices(due_date);
+CREATE INDEX IF NOT EXISTS invoices_client_idx ON invoices(client_id);
+CREATE INDEX IF NOT EXISTS invoices_status_idx ON invoices(status);
+CREATE INDEX IF NOT EXISTS invoices_due_date_idx ON invoices(due_date);
 
+DROP TRIGGER IF EXISTS invoices_updated_at ON invoices;
 CREATE TRIGGER invoices_updated_at
   BEFORE UPDATE ON invoices
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON invoices;
 CREATE POLICY "service_role_only" ON invoices USING (auth.role() = 'service_role');
 
 -- ── Payment Ledger (normalised — not hidden in invoice JSONB) ─
@@ -144,10 +148,11 @@ CREATE TABLE IF NOT EXISTS payments (
 -- Payments are immutable: no UPDATE or DELETE allowed
 -- Corrections are done by voiding the invoice and re-raising
 
-CREATE INDEX payments_invoice_idx ON payments(invoice_id);
-CREATE INDEX payments_date_idx ON payments(payment_date DESC);
+CREATE INDEX IF NOT EXISTS payments_invoice_idx ON payments(invoice_id);
+CREATE INDEX IF NOT EXISTS payments_date_idx ON payments(payment_date DESC);
 
 ALTER TABLE payments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON payments;
 CREATE POLICY "service_role_only" ON payments USING (auth.role() = 'service_role');
 
 -- Auto-update invoice balance_due and status after payment insert
@@ -181,6 +186,7 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS payment_update_invoice_balance ON payments;
 CREATE TRIGGER payment_update_invoice_balance
   AFTER INSERT ON payments
   FOR EACH ROW EXECUTE FUNCTION update_invoice_balance();
@@ -207,6 +213,7 @@ CREATE TABLE IF NOT EXISTS approval_queue (
   executed_at          TIMESTAMPTZ,
   execution_result     TEXT,
   execution_evidence   TEXT,       -- Provider message ID, URL, or 'manual_handoff'
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT approval_status_valid CHECK (status IN (
     'pending','approved','rejected','completed','failed','expired'
   ))
@@ -214,10 +221,16 @@ CREATE TABLE IF NOT EXISTS approval_queue (
 -- payload_hash is IMMUTABLE: any edit to payload invalidates approval and requires new record
 -- This is enforced in backend code: approval cannot be re-approved after payload change
 
-CREATE INDEX approval_queue_status_idx ON approval_queue(status, created_at DESC);
-CREATE INDEX approval_queue_entity_idx ON approval_queue(target_entity_type, target_entity_id);
+CREATE INDEX IF NOT EXISTS approval_queue_status_idx ON approval_queue(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS approval_queue_entity_idx ON approval_queue(target_entity_type, target_entity_id);
+
+DROP TRIGGER IF EXISTS approval_queue_updated_at ON approval_queue;
+CREATE TRIGGER approval_queue_updated_at
+  BEFORE UPDATE ON approval_queue
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE approval_queue ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON approval_queue;
 CREATE POLICY "service_role_only" ON approval_queue USING (auth.role() = 'service_role');
 
 -- Expire pending approvals past their expiry date

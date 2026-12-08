@@ -582,6 +582,11 @@ router.patch(
   param('integrationId').isString().trim(),
   body('primaryModel').isString().trim().notEmpty(),
   async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return;
+    }
     const integrationId = String(req.params.integrationId);
     const { primaryModel, fallbackModel } = req.body;
 

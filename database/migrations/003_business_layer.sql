@@ -36,19 +36,21 @@ CREATE TABLE IF NOT EXISTS leads (
   CONSTRAINT lead_score_range CHECK (score IS NULL OR (score >= 0 AND score <= 100))
 );
 
-CREATE INDEX leads_stage_idx ON leads(stage);
-CREATE INDEX leads_follow_up_idx ON leads(follow_up_date) WHERE follow_up_date IS NOT NULL;
-CREATE INDEX leads_source_idx ON leads(source);
-CREATE INDEX leads_created_at_idx ON leads(created_at DESC);
+CREATE INDEX IF NOT EXISTS leads_stage_idx ON leads(stage);
+CREATE INDEX IF NOT EXISTS leads_follow_up_idx ON leads(follow_up_date) WHERE follow_up_date IS NOT NULL;
+CREATE INDEX IF NOT EXISTS leads_source_idx ON leads(source);
+CREATE INDEX IF NOT EXISTS leads_created_at_idx ON leads(created_at DESC);
 -- Full-text search
-CREATE INDEX leads_fts_idx ON leads
+CREATE INDEX IF NOT EXISTS leads_fts_idx ON leads
   USING gin(to_tsvector('english', name || ' ' || COALESCE(contact_name,'') || ' ' || COALESCE(location,'') || ' ' || COALESCE(industry,'')));
 
+DROP TRIGGER IF EXISTS leads_updated_at ON leads;
 CREATE TRIGGER leads_updated_at
   BEFORE UPDATE ON leads
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE leads ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON leads;
 CREATE POLICY "service_role_only" ON leads USING (auth.role() = 'service_role');
 
 -- ── Lead Activities ───────────────────────────────────────────
@@ -62,9 +64,10 @@ CREATE TABLE IF NOT EXISTS lead_activities (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- Append-only: no UPDATE or DELETE
-CREATE INDEX lead_activities_lead_idx ON lead_activities(lead_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS lead_activities_lead_idx ON lead_activities(lead_id, created_at DESC);
 
 ALTER TABLE lead_activities ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON lead_activities;
 CREATE POLICY "service_role_only" ON lead_activities USING (auth.role() = 'service_role');
 
 -- ── Follow-ups ────────────────────────────────────────────────
@@ -85,14 +88,16 @@ CREATE TABLE IF NOT EXISTS follow_ups (
   CONSTRAINT follow_up_status_valid CHECK (status IN ('pending','completed','cancelled','overdue'))
 );
 
-CREATE INDEX follow_ups_due_idx ON follow_ups(due_date, status) WHERE status = 'pending';
-CREATE INDEX follow_ups_entity_idx ON follow_ups(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS follow_ups_due_idx ON follow_ups(due_date, status) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS follow_ups_entity_idx ON follow_ups(entity_type, entity_id);
 
+DROP TRIGGER IF EXISTS follow_ups_updated_at ON follow_ups;
 CREATE TRIGGER follow_ups_updated_at
   BEFORE UPDATE ON follow_ups
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE follow_ups ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON follow_ups;
 CREATE POLICY "service_role_only" ON follow_ups USING (auth.role() = 'service_role');
 
 -- ── Clients ───────────────────────────────────────────────────
@@ -116,15 +121,17 @@ CREATE TABLE IF NOT EXISTS clients (
   CONSTRAINT client_monthly_value_non_neg CHECK (monthly_value >= 0)
 );
 
-CREATE INDEX clients_status_idx ON clients(status);
-CREATE INDEX clients_fts_idx ON clients
+CREATE INDEX IF NOT EXISTS clients_status_idx ON clients(status);
+CREATE INDEX IF NOT EXISTS clients_fts_idx ON clients
   USING gin(to_tsvector('english', business_name || ' ' || contact_name));
 
+DROP TRIGGER IF EXISTS clients_updated_at ON clients;
 CREATE TRIGGER clients_updated_at
   BEFORE UPDATE ON clients
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE clients ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON clients;
 CREATE POLICY "service_role_only" ON clients USING (auth.role() = 'service_role');
 
 -- ── Projects ──────────────────────────────────────────────────
@@ -147,15 +154,17 @@ CREATE TABLE IF NOT EXISTS projects (
   CONSTRAINT project_status_valid CHECK (status IN ('planning','active','on_hold','completed','cancelled'))
 );
 
-CREATE INDEX projects_client_idx ON projects(client_id);
-CREATE INDEX projects_status_idx ON projects(status);
-CREATE INDEX projects_due_date_idx ON projects(due_date) WHERE due_date IS NOT NULL;
+CREATE INDEX IF NOT EXISTS projects_client_idx ON projects(client_id);
+CREATE INDEX IF NOT EXISTS projects_status_idx ON projects(status);
+CREATE INDEX IF NOT EXISTS projects_due_date_idx ON projects(due_date) WHERE due_date IS NOT NULL;
 
+DROP TRIGGER IF EXISTS projects_updated_at ON projects;
 CREATE TRIGGER projects_updated_at
   BEFORE UPDATE ON projects
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON projects;
 CREATE POLICY "service_role_only" ON projects USING (auth.role() = 'service_role');
 
 -- ── Tasks ─────────────────────────────────────────────────────
@@ -180,13 +189,15 @@ CREATE TABLE IF NOT EXISTS tasks (
   CONSTRAINT task_priority_valid CHECK (priority IN ('low','medium','high','critical'))
 );
 
-CREATE INDEX tasks_project_idx ON tasks(project_id);
-CREATE INDEX tasks_status_idx ON tasks(status);
-CREATE INDEX tasks_due_date_idx ON tasks(due_date) WHERE due_date IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_project_idx ON tasks(project_id);
+CREATE INDEX IF NOT EXISTS tasks_status_idx ON tasks(status);
+CREATE INDEX IF NOT EXISTS tasks_due_date_idx ON tasks(due_date) WHERE due_date IS NOT NULL;
 
+DROP TRIGGER IF EXISTS tasks_updated_at ON tasks;
 CREATE TRIGGER tasks_updated_at
   BEFORE UPDATE ON tasks
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON tasks;
 CREATE POLICY "service_role_only" ON tasks USING (auth.role() = 'service_role');

@@ -1,9 +1,10 @@
 -- ============================================================================
--- THALOS MASTER SUPABASE MIGRATION SCRIPT (SINGLE-RUN ALL-IN-ONE)
+-- THALOS MASTER SUPABASE MIGRATION SCRIPT (SINGLE-RUN ALL-IN-ONE, ATOMIC)
 -- Target Project: bsrwfaltzhrqyjatojgc
 -- Zero-Data-Loss Guarantee: Never DROPs or TRUNCATEs user data.
+-- Transactional: Wrapped in BEGIN ... COMMIT so any failure rolls back cleanly.
 -- What this runs in order:
---   0. 000_v1_to_v2_reconcile.sql (extensions + archives incompatible v1 tables)
+--   0. 000_v1_to_v2_reconcile.sql (extensions + archives incompatible v1 tables & *_pkey)
 --   1. 001_extensions_and_config.sql
 --   2. 002_agents_and_workflows.sql
 --   3. 003_business_layer.sql
@@ -12,12 +13,14 @@
 --   6. 007_memory_provenance_and_supersession.sql
 --   7. 008_refresh_agent_definitions.sql
 --   8. 009_revenue_operations_outreach.sql
---   9. 010_operational_schema_fixes.sql
+--   9. 010_operational_schema_fixes.sql (incl. approval_queue.updated_at)
 --  10. 011_storage_and_worker_schedule.sql (private bucket + worker_schedules)
---  11. 006_vector_index.sql RPC block ONLY (match_document_chunks)
+--  11. 006_vector_index.sql (match_document_chunks RPC; ivfflat index deferred)
 --  12. 012_restore_v1_archive_data.sql (restores any v1 archived leads/clients)
---  13. Read-only verification summary row
+--  13. Read-only verification summary row (post-COMMIT)
 -- ============================================================================
+BEGIN;
+
 -- >>> BEGIN SECTION: 000_v1_to_v2_reconcile.sql >>>
 -- ============================================================================
 -- Migration 000: Zero-Data-Loss v1 -> v2 Schema Preflight & Reconciliation
@@ -57,6 +60,16 @@ BEGIN
     END IF;
   END IF;
 
+  IF EXISTS (
+    SELECT 1 FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_class tbl ON tbl.oid = i.indrelid
+    JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+    WHERE ns.nspname = 'public' AND tbl.relname = 'leads_v1_archive' AND idx.relname = 'leads_pkey'
+  ) THEN
+    ALTER INDEX IF EXISTS public.leads_pkey RENAME TO v1_archive_leads_pkey;
+  END IF;
+
   -- 2. Reconcile v1 'clients' if it exists WITHOUT canonical v2 column 'business_name'
   IF EXISTS (
     SELECT 1 FROM information_schema.tables
@@ -73,6 +86,16 @@ BEGIN
       ALTER INDEX IF EXISTS public.clients_status_idx RENAME TO v1_archive_clients_status_idx;
       ALTER INDEX IF EXISTS public.clients_fts_idx RENAME TO v1_archive_clients_fts_idx;
     END IF;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_class tbl ON tbl.oid = i.indrelid
+    JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+    WHERE ns.nspname = 'public' AND tbl.relname = 'clients_v1_archive' AND idx.relname = 'clients_pkey'
+  ) THEN
+    ALTER INDEX IF EXISTS public.clients_pkey RENAME TO v1_archive_clients_pkey;
   END IF;
 
   -- 3. Reconcile v1 'audit_log' if it exists WITHOUT canonical v2 column 'event_type'
@@ -93,8 +116,17 @@ BEGIN
       ALTER INDEX IF EXISTS public.audit_log_created_idx RENAME TO v1_archive_audit_log_created_idx;
     END IF;
   END IF;
-END $$;
 
+  IF EXISTS (
+    SELECT 1 FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_class tbl ON tbl.oid = i.indrelid
+    JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+    WHERE ns.nspname = 'public' AND tbl.relname = 'audit_log_v1_archive' AND idx.relname = 'audit_log_pkey'
+  ) THEN
+    ALTER INDEX IF EXISTS public.audit_log_pkey RENAME TO v1_archive_audit_log_pkey;
+  END IF;
+END $$;
 -- <<< END SECTION: 000_v1_to_v2_reconcile.sql <<<
 
 -- >>> BEGIN SECTION: 001_extensions_and_config.sql >>>
@@ -153,8 +185,11 @@ CREATE TABLE IF NOT EXISTS tax_rates (
 
 -- Current India GST — 18% from 2017; adjust as needed
 INSERT INTO tax_rates (jurisdiction, rate_type, rate_percent, effective_from, description)
-VALUES ('IN', 'GST', 18.0000, '2017-07-01', 'India GST standard rate — verify before use. LEGAL/ACCOUNTING DISCLAIMER: Tax calculations are for internal reference only. Consult a qualified CA for compliance.')
-ON CONFLICT DO NOTHING;
+SELECT 'IN', 'GST', 18.0000, '2017-07-01', 'India GST standard rate — verify before use. LEGAL/ACCOUNTING DISCLAIMER: Tax calculations are for internal reference only. Consult a qualified CA for compliance.'
+WHERE NOT EXISTS (
+  SELECT 1 FROM tax_rates
+  WHERE jurisdiction = 'IN' AND rate_type = 'GST' AND effective_from = '2017-07-01'
+);
 
 COMMENT ON TABLE tax_rates IS 'Tax rate configuration. DISCLAIMER: These rates are for internal reference only and do not constitute tax advice. Always verify with a qualified accountant.';
 
@@ -173,11 +208,12 @@ ALTER TABLE system_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tax_rates     ENABLE ROW LEVEL SECURITY;
 
 -- Only service role can access these tables (all browser access is blocked)
+DROP POLICY IF EXISTS "service_role_only" ON system_config;
 CREATE POLICY "service_role_only" ON system_config
   USING (auth.role() = 'service_role');
+DROP POLICY IF EXISTS "service_role_only" ON tax_rates;
 CREATE POLICY "service_role_only" ON tax_rates
   USING (auth.role() = 'service_role');
-
 -- <<< END SECTION: 001_extensions_and_config.sql <<<
 
 -- >>> BEGIN SECTION: 002_agents_and_workflows.sql >>>
@@ -210,6 +246,7 @@ CREATE TABLE IF NOT EXISTS agents (
   CONSTRAINT agent_risk_valid CHECK (risk_classification IN ('low','medium','high','critical'))
 );
 
+DROP TRIGGER IF EXISTS agents_updated_at ON agents;
 CREATE TRIGGER agents_updated_at
   BEFORE UPDATE ON agents
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -285,6 +322,7 @@ ON CONFLICT (agent_id) DO UPDATE SET
   updated_at = now();
 
 ALTER TABLE agents ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON agents;
 CREATE POLICY "service_role_only" ON agents USING (auth.role() = 'service_role');
 
 -- ── Tool Definitions ─────────────────────────────────────────
@@ -318,6 +356,7 @@ CREATE TABLE IF NOT EXISTS tools (
   CONSTRAINT tool_status_valid CHECK (status IN ('available','disabled','needs_configuration','deprecated'))
 );
 
+DROP TRIGGER IF EXISTS tools_updated_at ON tools;
 CREATE TRIGGER tools_updated_at
   BEFORE UPDATE ON tools
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -354,6 +393,7 @@ ON CONFLICT (tool_id) DO UPDATE SET
   updated_at = now();
 
 ALTER TABLE tools ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON tools;
 CREATE POLICY "service_role_only" ON tools USING (auth.role() = 'service_role');
 
 -- ── Workflow Definitions ──────────────────────────────────────
@@ -376,11 +416,13 @@ CREATE TABLE IF NOT EXISTS workflow_definitions (
   updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+DROP TRIGGER IF EXISTS workflow_definitions_updated_at ON workflow_definitions;
 CREATE TRIGGER workflow_definitions_updated_at
   BEFORE UPDATE ON workflow_definitions
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE workflow_definitions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON workflow_definitions;
 CREATE POLICY "service_role_only" ON workflow_definitions USING (auth.role() = 'service_role');
 
 -- Seed the 7 required workflow definitions
@@ -451,15 +493,17 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   ))
 );
 
-CREATE UNIQUE INDEX workflow_run_number_idx ON workflow_runs(workflow_id, run_number);
-CREATE INDEX workflow_runs_status_idx ON workflow_runs(status);
-CREATE INDEX workflow_runs_created_at_idx ON workflow_runs(created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_run_number_idx ON workflow_runs(workflow_id, run_number);
+CREATE INDEX IF NOT EXISTS workflow_runs_status_idx ON workflow_runs(status);
+CREATE INDEX IF NOT EXISTS workflow_runs_created_at_idx ON workflow_runs(created_at DESC);
 
+DROP TRIGGER IF EXISTS workflow_runs_updated_at ON workflow_runs;
 CREATE TRIGGER workflow_runs_updated_at
   BEFORE UPDATE ON workflow_runs
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE workflow_runs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON workflow_runs;
 CREATE POLICY "service_role_only" ON workflow_runs USING (auth.role() = 'service_role');
 
 -- ── Durable Job Queue ─────────────────────────────────────────
@@ -497,19 +541,21 @@ CREATE TABLE IF NOT EXISTS jobs (
   CONSTRAINT job_max_attempts_positive CHECK (max_attempts > 0)
 );
 
-CREATE INDEX jobs_claimable_idx ON jobs(status, priority, next_attempt_at)
+CREATE INDEX IF NOT EXISTS jobs_claimable_idx ON jobs(status, priority, next_attempt_at)
   WHERE status = 'queued';
-CREATE INDEX jobs_lease_expiry_idx ON jobs(lease_expires_at)
+CREATE INDEX IF NOT EXISTS jobs_lease_expiry_idx ON jobs(lease_expires_at)
   WHERE status = 'claimed';
-CREATE INDEX jobs_dead_letter_idx ON jobs(dead_letter_at)
+CREATE INDEX IF NOT EXISTS jobs_dead_letter_idx ON jobs(dead_letter_at)
   WHERE status = 'dead_letter';
-CREATE INDEX jobs_workflow_run_idx ON jobs(workflow_run_id);
+CREATE INDEX IF NOT EXISTS jobs_workflow_run_idx ON jobs(workflow_run_id);
 
+DROP TRIGGER IF EXISTS jobs_updated_at ON jobs;
 CREATE TRIGGER jobs_updated_at
   BEFORE UPDATE ON jobs
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE jobs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON jobs;
 CREATE POLICY "service_role_only" ON jobs USING (auth.role() = 'service_role');
 
 -- Atomic job claim function — FOR UPDATE SKIP LOCKED prevents double-claims
@@ -588,7 +634,6 @@ BEGIN
   RETURN v_count;
 END;
 $$;
-
 -- <<< END SECTION: 002_agents_and_workflows.sql <<<
 
 -- >>> BEGIN SECTION: 003_business_layer.sql >>>
@@ -630,19 +675,21 @@ CREATE TABLE IF NOT EXISTS leads (
   CONSTRAINT lead_score_range CHECK (score IS NULL OR (score >= 0 AND score <= 100))
 );
 
-CREATE INDEX leads_stage_idx ON leads(stage);
-CREATE INDEX leads_follow_up_idx ON leads(follow_up_date) WHERE follow_up_date IS NOT NULL;
-CREATE INDEX leads_source_idx ON leads(source);
-CREATE INDEX leads_created_at_idx ON leads(created_at DESC);
+CREATE INDEX IF NOT EXISTS leads_stage_idx ON leads(stage);
+CREATE INDEX IF NOT EXISTS leads_follow_up_idx ON leads(follow_up_date) WHERE follow_up_date IS NOT NULL;
+CREATE INDEX IF NOT EXISTS leads_source_idx ON leads(source);
+CREATE INDEX IF NOT EXISTS leads_created_at_idx ON leads(created_at DESC);
 -- Full-text search
-CREATE INDEX leads_fts_idx ON leads
+CREATE INDEX IF NOT EXISTS leads_fts_idx ON leads
   USING gin(to_tsvector('english', name || ' ' || COALESCE(contact_name,'') || ' ' || COALESCE(location,'') || ' ' || COALESCE(industry,'')));
 
+DROP TRIGGER IF EXISTS leads_updated_at ON leads;
 CREATE TRIGGER leads_updated_at
   BEFORE UPDATE ON leads
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE leads ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON leads;
 CREATE POLICY "service_role_only" ON leads USING (auth.role() = 'service_role');
 
 -- ── Lead Activities ───────────────────────────────────────────
@@ -656,9 +703,10 @@ CREATE TABLE IF NOT EXISTS lead_activities (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- Append-only: no UPDATE or DELETE
-CREATE INDEX lead_activities_lead_idx ON lead_activities(lead_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS lead_activities_lead_idx ON lead_activities(lead_id, created_at DESC);
 
 ALTER TABLE lead_activities ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON lead_activities;
 CREATE POLICY "service_role_only" ON lead_activities USING (auth.role() = 'service_role');
 
 -- ── Follow-ups ────────────────────────────────────────────────
@@ -679,14 +727,16 @@ CREATE TABLE IF NOT EXISTS follow_ups (
   CONSTRAINT follow_up_status_valid CHECK (status IN ('pending','completed','cancelled','overdue'))
 );
 
-CREATE INDEX follow_ups_due_idx ON follow_ups(due_date, status) WHERE status = 'pending';
-CREATE INDEX follow_ups_entity_idx ON follow_ups(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS follow_ups_due_idx ON follow_ups(due_date, status) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS follow_ups_entity_idx ON follow_ups(entity_type, entity_id);
 
+DROP TRIGGER IF EXISTS follow_ups_updated_at ON follow_ups;
 CREATE TRIGGER follow_ups_updated_at
   BEFORE UPDATE ON follow_ups
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE follow_ups ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON follow_ups;
 CREATE POLICY "service_role_only" ON follow_ups USING (auth.role() = 'service_role');
 
 -- ── Clients ───────────────────────────────────────────────────
@@ -710,15 +760,17 @@ CREATE TABLE IF NOT EXISTS clients (
   CONSTRAINT client_monthly_value_non_neg CHECK (monthly_value >= 0)
 );
 
-CREATE INDEX clients_status_idx ON clients(status);
-CREATE INDEX clients_fts_idx ON clients
+CREATE INDEX IF NOT EXISTS clients_status_idx ON clients(status);
+CREATE INDEX IF NOT EXISTS clients_fts_idx ON clients
   USING gin(to_tsvector('english', business_name || ' ' || contact_name));
 
+DROP TRIGGER IF EXISTS clients_updated_at ON clients;
 CREATE TRIGGER clients_updated_at
   BEFORE UPDATE ON clients
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE clients ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON clients;
 CREATE POLICY "service_role_only" ON clients USING (auth.role() = 'service_role');
 
 -- ── Projects ──────────────────────────────────────────────────
@@ -741,15 +793,17 @@ CREATE TABLE IF NOT EXISTS projects (
   CONSTRAINT project_status_valid CHECK (status IN ('planning','active','on_hold','completed','cancelled'))
 );
 
-CREATE INDEX projects_client_idx ON projects(client_id);
-CREATE INDEX projects_status_idx ON projects(status);
-CREATE INDEX projects_due_date_idx ON projects(due_date) WHERE due_date IS NOT NULL;
+CREATE INDEX IF NOT EXISTS projects_client_idx ON projects(client_id);
+CREATE INDEX IF NOT EXISTS projects_status_idx ON projects(status);
+CREATE INDEX IF NOT EXISTS projects_due_date_idx ON projects(due_date) WHERE due_date IS NOT NULL;
 
+DROP TRIGGER IF EXISTS projects_updated_at ON projects;
 CREATE TRIGGER projects_updated_at
   BEFORE UPDATE ON projects
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON projects;
 CREATE POLICY "service_role_only" ON projects USING (auth.role() = 'service_role');
 
 -- ── Tasks ─────────────────────────────────────────────────────
@@ -774,17 +828,18 @@ CREATE TABLE IF NOT EXISTS tasks (
   CONSTRAINT task_priority_valid CHECK (priority IN ('low','medium','high','critical'))
 );
 
-CREATE INDEX tasks_project_idx ON tasks(project_id);
-CREATE INDEX tasks_status_idx ON tasks(status);
-CREATE INDEX tasks_due_date_idx ON tasks(due_date) WHERE due_date IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_project_idx ON tasks(project_id);
+CREATE INDEX IF NOT EXISTS tasks_status_idx ON tasks(status);
+CREATE INDEX IF NOT EXISTS tasks_due_date_idx ON tasks(due_date) WHERE due_date IS NOT NULL;
 
+DROP TRIGGER IF EXISTS tasks_updated_at ON tasks;
 CREATE TRIGGER tasks_updated_at
   BEFORE UPDATE ON tasks
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON tasks;
 CREATE POLICY "service_role_only" ON tasks USING (auth.role() = 'service_role');
-
 -- <<< END SECTION: 003_business_layer.sql <<<
 
 -- >>> BEGIN SECTION: 004_finance.sql >>>
@@ -834,15 +889,17 @@ CREATE TABLE IF NOT EXISTS proposals (
   ))
 );
 
-CREATE INDEX proposals_lead_idx ON proposals(lead_id);
-CREATE INDEX proposals_client_idx ON proposals(client_id);
-CREATE INDEX proposals_status_idx ON proposals(status);
+CREATE INDEX IF NOT EXISTS proposals_lead_idx ON proposals(lead_id);
+CREATE INDEX IF NOT EXISTS proposals_client_idx ON proposals(client_id);
+CREATE INDEX IF NOT EXISTS proposals_status_idx ON proposals(status);
 
+DROP TRIGGER IF EXISTS proposals_updated_at ON proposals;
 CREATE TRIGGER proposals_updated_at
   BEFORE UPDATE ON proposals
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE proposals ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON proposals;
 CREATE POLICY "service_role_only" ON proposals USING (auth.role() = 'service_role');
 
 -- ── Invoice Number Sequence ───────────────────────────────────
@@ -901,15 +958,17 @@ CREATE TABLE IF NOT EXISTS invoices (
   ))
 );
 
-CREATE INDEX invoices_client_idx ON invoices(client_id);
-CREATE INDEX invoices_status_idx ON invoices(status);
-CREATE INDEX invoices_due_date_idx ON invoices(due_date);
+CREATE INDEX IF NOT EXISTS invoices_client_idx ON invoices(client_id);
+CREATE INDEX IF NOT EXISTS invoices_status_idx ON invoices(status);
+CREATE INDEX IF NOT EXISTS invoices_due_date_idx ON invoices(due_date);
 
+DROP TRIGGER IF EXISTS invoices_updated_at ON invoices;
 CREATE TRIGGER invoices_updated_at
   BEFORE UPDATE ON invoices
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON invoices;
 CREATE POLICY "service_role_only" ON invoices USING (auth.role() = 'service_role');
 
 -- ── Payment Ledger (normalised — not hidden in invoice JSONB) ─
@@ -934,10 +993,11 @@ CREATE TABLE IF NOT EXISTS payments (
 -- Payments are immutable: no UPDATE or DELETE allowed
 -- Corrections are done by voiding the invoice and re-raising
 
-CREATE INDEX payments_invoice_idx ON payments(invoice_id);
-CREATE INDEX payments_date_idx ON payments(payment_date DESC);
+CREATE INDEX IF NOT EXISTS payments_invoice_idx ON payments(invoice_id);
+CREATE INDEX IF NOT EXISTS payments_date_idx ON payments(payment_date DESC);
 
 ALTER TABLE payments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON payments;
 CREATE POLICY "service_role_only" ON payments USING (auth.role() = 'service_role');
 
 -- Auto-update invoice balance_due and status after payment insert
@@ -971,6 +1031,7 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS payment_update_invoice_balance ON payments;
 CREATE TRIGGER payment_update_invoice_balance
   AFTER INSERT ON payments
   FOR EACH ROW EXECUTE FUNCTION update_invoice_balance();
@@ -997,6 +1058,7 @@ CREATE TABLE IF NOT EXISTS approval_queue (
   executed_at          TIMESTAMPTZ,
   execution_result     TEXT,
   execution_evidence   TEXT,       -- Provider message ID, URL, or 'manual_handoff'
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT approval_status_valid CHECK (status IN (
     'pending','approved','rejected','completed','failed','expired'
   ))
@@ -1004,10 +1066,16 @@ CREATE TABLE IF NOT EXISTS approval_queue (
 -- payload_hash is IMMUTABLE: any edit to payload invalidates approval and requires new record
 -- This is enforced in backend code: approval cannot be re-approved after payload change
 
-CREATE INDEX approval_queue_status_idx ON approval_queue(status, created_at DESC);
-CREATE INDEX approval_queue_entity_idx ON approval_queue(target_entity_type, target_entity_id);
+CREATE INDEX IF NOT EXISTS approval_queue_status_idx ON approval_queue(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS approval_queue_entity_idx ON approval_queue(target_entity_type, target_entity_id);
+
+DROP TRIGGER IF EXISTS approval_queue_updated_at ON approval_queue;
+CREATE TRIGGER approval_queue_updated_at
+  BEFORE UPDATE ON approval_queue
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE approval_queue ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON approval_queue;
 CREATE POLICY "service_role_only" ON approval_queue USING (auth.role() = 'service_role');
 
 -- Expire pending approvals past their expiry date
@@ -1024,7 +1092,6 @@ BEGIN
   RETURN v_count;
 END;
 $$;
-
 -- <<< END SECTION: 004_finance.sql <<<
 
 -- >>> BEGIN SECTION: 005_knowledge_integrations_audit.sql >>>
@@ -1071,18 +1138,20 @@ CREATE TABLE IF NOT EXISTS documents (
   ))
 );
 
-CREATE INDEX documents_status_idx ON documents(status);
-CREATE INDEX documents_category_idx ON documents(category);
-CREATE INDEX documents_checksum_idx ON documents(checksum_sha256);
+CREATE INDEX IF NOT EXISTS documents_status_idx ON documents(status);
+CREATE INDEX IF NOT EXISTS documents_category_idx ON documents(category);
+CREATE INDEX IF NOT EXISTS documents_checksum_idx ON documents(checksum_sha256);
 -- FTS on document title
-CREATE INDEX documents_fts_idx ON documents
+CREATE INDEX IF NOT EXISTS documents_fts_idx ON documents
   USING gin(to_tsvector('english', title || ' ' || COALESCE(original_filename,'')));
 
+DROP TRIGGER IF EXISTS documents_updated_at ON documents;
 CREATE TRIGGER documents_updated_at
   BEFORE UPDATE ON documents
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON documents;
 CREATE POLICY "service_role_only" ON documents USING (auth.role() = 'service_role');
 
 -- ── Document Chunks ───────────────────────────────────────────
@@ -1103,14 +1172,15 @@ CREATE TABLE IF NOT EXISTS document_chunks (
   UNIQUE(document_id, chunk_index)
 );
 
-CREATE INDEX document_chunks_document_idx ON document_chunks(document_id);
-CREATE INDEX document_chunks_fts_idx ON document_chunks USING gin(fts_vector);
+CREATE INDEX IF NOT EXISTS document_chunks_document_idx ON document_chunks(document_id);
+CREATE INDEX IF NOT EXISTS document_chunks_fts_idx ON document_chunks USING gin(fts_vector);
 -- Vector index — created after embeddings are populated
 -- CREATE INDEX document_chunks_vector_idx ON document_chunks
 --   USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
 -- NOTE: Create this index AFTER bulk embedding. See scripts/create_vector_index.sql
 
 ALTER TABLE document_chunks ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON document_chunks;
 CREATE POLICY "service_role_only" ON document_chunks USING (auth.role() = 'service_role');
 
 -- ── Knowledge Nodes (structured business knowledge) ───────────
@@ -1130,15 +1200,17 @@ CREATE TABLE IF NOT EXISTS knowledge_nodes (
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX knowledge_nodes_fts_idx ON knowledge_nodes USING gin(fts_vector);
-CREATE INDEX knowledge_nodes_category_idx ON knowledge_nodes(category);
-CREATE INDEX knowledge_nodes_tags_idx ON knowledge_nodes USING gin(tags);
+CREATE INDEX IF NOT EXISTS knowledge_nodes_fts_idx ON knowledge_nodes USING gin(fts_vector);
+CREATE INDEX IF NOT EXISTS knowledge_nodes_category_idx ON knowledge_nodes(category);
+CREATE INDEX IF NOT EXISTS knowledge_nodes_tags_idx ON knowledge_nodes USING gin(tags);
 
+DROP TRIGGER IF EXISTS knowledge_nodes_updated_at ON knowledge_nodes;
 CREATE TRIGGER knowledge_nodes_updated_at
   BEFORE UPDATE ON knowledge_nodes
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE knowledge_nodes ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON knowledge_nodes;
 CREATE POLICY "service_role_only" ON knowledge_nodes USING (auth.role() = 'service_role');
 
 -- ── Integrations (provider metadata — NO plaintext secrets) ──
@@ -1191,13 +1263,15 @@ INSERT INTO integrations (integration_id, display_name, provider_type, status, c
 ('n8n',        'n8n (External)',       'automation','disabled',       ARRAY['automation'],            null, '{"note":"n8n is not part of the initial THALOS architecture. This integration is reserved for future use. Do not enable without founder approval of a separate n8n deployment."}'::jsonb)
 ON CONFLICT (integration_id) DO NOTHING;
 
-CREATE INDEX integrations_status_idx ON integrations(status);
+CREATE INDEX IF NOT EXISTS integrations_status_idx ON integrations(status);
 
+DROP TRIGGER IF EXISTS integrations_updated_at ON integrations;
 CREATE TRIGGER integrations_updated_at
   BEFORE UPDATE ON integrations
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE integrations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON integrations;
 CREATE POLICY "service_role_only" ON integrations USING (auth.role() = 'service_role');
 
 -- ── Integration Health Tests ───────────────────────────────────
@@ -1212,9 +1286,10 @@ CREATE TABLE IF NOT EXISTS integration_health_tests (
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- Read-only history: no UPDATE or DELETE
-CREATE INDEX integration_health_integration_idx ON integration_health_tests(integration_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS integration_health_integration_idx ON integration_health_tests(integration_id, created_at DESC);
 
 ALTER TABLE integration_health_tests ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON integration_health_tests;
 CREATE POLICY "service_role_only" ON integration_health_tests USING (auth.role() = 'service_role');
 
 -- ── Tool Execution History ────────────────────────────────────
@@ -1241,10 +1316,11 @@ CREATE TABLE IF NOT EXISTS tool_executions (
   ))
 );
 
-CREATE INDEX tool_executions_tool_idx ON tool_executions(tool_id, created_at DESC);
-CREATE INDEX tool_executions_job_idx ON tool_executions(job_id);
+CREATE INDEX IF NOT EXISTS tool_executions_tool_idx ON tool_executions(tool_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS tool_executions_job_idx ON tool_executions(job_id);
 
 ALTER TABLE tool_executions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON tool_executions;
 CREATE POLICY "service_role_only" ON tool_executions USING (auth.role() = 'service_role');
 
 -- ── Conversations and Daily Briefs ────────────────────────────
@@ -1258,11 +1334,13 @@ CREATE TABLE IF NOT EXISTS conversations (
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+DROP TRIGGER IF EXISTS conversations_updated_at ON conversations;
 CREATE TRIGGER conversations_updated_at
   BEFORE UPDATE ON conversations
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE conversations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON conversations;
 CREATE POLICY "service_role_only" ON conversations USING (auth.role() = 'service_role');
 
 CREATE TABLE IF NOT EXISTS daily_briefs (
@@ -1276,6 +1354,7 @@ CREATE TABLE IF NOT EXISTS daily_briefs (
 );
 
 ALTER TABLE daily_briefs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON daily_briefs;
 CREATE POLICY "service_role_only" ON daily_briefs USING (auth.role() = 'service_role');
 
 -- ── Append-Only Audit Log ─────────────────────────────────────
@@ -1299,21 +1378,23 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS audit_log_immutable ON audit_log;
 CREATE TRIGGER audit_log_immutable
   BEFORE UPDATE OR DELETE ON audit_log
   FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation();
 
-CREATE INDEX audit_log_event_idx ON audit_log(event_type, created_at DESC);
-CREATE INDEX audit_log_entity_idx ON audit_log(entity_type, entity_id);
-CREATE INDEX audit_log_created_idx ON audit_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_log_event_idx ON audit_log(event_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_log_entity_idx ON audit_log(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS audit_log_created_idx ON audit_log(created_at DESC);
 
 ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
 -- Audit log: readable but not writable from service role (service role uses INSERT only)
+DROP POLICY IF EXISTS "service_role_insert_only" ON audit_log;
 CREATE POLICY "service_role_insert_only" ON audit_log
   FOR INSERT WITH CHECK (auth.role() = 'service_role');
+DROP POLICY IF EXISTS "service_role_select" ON audit_log;
 CREATE POLICY "service_role_select" ON audit_log
   FOR SELECT USING (auth.role() = 'service_role');
-
 -- <<< END SECTION: 005_knowledge_integrations_audit.sql <<<
 
 -- >>> BEGIN SECTION: 007_memory_provenance_and_supersession.sql >>>
@@ -1360,7 +1441,6 @@ END $$;
 
 CREATE INDEX IF NOT EXISTS knowledge_nodes_status_idx ON knowledge_nodes(status);
 CREATE INDEX IF NOT EXISTS knowledge_nodes_scope_idx ON knowledge_nodes(scope);
-
 -- <<< END SECTION: 007_memory_provenance_and_supersession.sql <<<
 
 -- >>> BEGIN SECTION: 008_refresh_agent_definitions.sql >>>
@@ -1442,7 +1522,6 @@ ON CONFLICT (agent_id) DO UPDATE SET
   risk_classification = EXCLUDED.risk_classification,
   max_steps = EXCLUDED.max_steps,
   updated_at = now();
-
 -- <<< END SECTION: 008_refresh_agent_definitions.sql <<<
 
 -- >>> BEGIN SECTION: 009_revenue_operations_outreach.sql >>>
@@ -1524,6 +1603,7 @@ CREATE TABLE IF NOT EXISTS lead_imports (
 CREATE INDEX IF NOT EXISTS lead_imports_workspace_idx ON lead_imports(workspace_id, owner_id, created_at DESC);
 
 ALTER TABLE lead_imports ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON lead_imports;
 CREATE POLICY "service_role_only" ON lead_imports USING (auth.role() = 'service_role');
 
 -- ── 4. Message Templates ─────────────────────────────────────
@@ -1547,11 +1627,13 @@ CREATE TABLE IF NOT EXISTS message_templates (
 
 CREATE INDEX IF NOT EXISTS message_templates_workspace_idx ON message_templates(workspace_id, owner_id, category);
 
+DROP TRIGGER IF EXISTS message_templates_updated_at ON message_templates;
 CREATE TRIGGER message_templates_updated_at
   BEFORE UPDATE ON message_templates
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE message_templates ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON message_templates;
 CREATE POLICY "service_role_only" ON message_templates USING (auth.role() = 'service_role');
 
 INSERT INTO message_templates (id, name, category, channel, body, variables, is_system, created_by)
@@ -1623,6 +1705,7 @@ CREATE INDEX IF NOT EXISTS outreach_attachments_workspace_idx ON outreach_attach
 CREATE INDEX IF NOT EXISTS outreach_attachments_checksum_idx ON outreach_attachments(checksum_sha256);
 
 ALTER TABLE outreach_attachments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON outreach_attachments;
 CREATE POLICY "service_role_only" ON outreach_attachments USING (auth.role() = 'service_role');
 
 -- ── 6. Outreach Campaigns ────────────────────────────────────
@@ -1649,11 +1732,13 @@ CREATE TABLE IF NOT EXISTS outreach_campaigns (
 
 CREATE INDEX IF NOT EXISTS outreach_campaigns_workspace_idx ON outreach_campaigns(workspace_id, owner_id, created_at DESC);
 
+DROP TRIGGER IF EXISTS outreach_campaigns_updated_at ON outreach_campaigns;
 CREATE TRIGGER outreach_campaigns_updated_at
   BEFORE UPDATE ON outreach_campaigns
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE outreach_campaigns ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON outreach_campaigns;
 CREATE POLICY "service_role_only" ON outreach_campaigns USING (auth.role() = 'service_role');
 
 -- ── 7. Outreach Messages & Communication History ─────────────
@@ -1704,13 +1789,14 @@ CREATE INDEX IF NOT EXISTS outreach_messages_campaign_idx ON outreach_messages(c
 CREATE INDEX IF NOT EXISTS outreach_messages_lead_idx ON outreach_messages(lead_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS outreach_messages_status_idx ON outreach_messages(status);
 
+DROP TRIGGER IF EXISTS outreach_messages_updated_at ON outreach_messages;
 CREATE TRIGGER outreach_messages_updated_at
   BEFORE UPDATE ON outreach_messages
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE outreach_messages ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON outreach_messages;
 CREATE POLICY "service_role_only" ON outreach_messages USING (auth.role() = 'service_role');
-
 -- <<< END SECTION: 009_revenue_operations_outreach.sql <<<
 
 -- >>> BEGIN SECTION: 010_operational_schema_fixes.sql >>>
@@ -1720,6 +1806,15 @@ CREATE POLICY "service_role_only" ON outreach_messages USING (auth.role() = 'ser
 -- Execution Order: Run AFTER 001 through 009 (1st file in database/migrations/new/)
 -- Safe & Idempotent: Uses IF NOT EXISTS / ON CONFLICT DO NOTHING; no DROP/TRUNCATE.
 -- ============================================================================
+
+-- ── 0. Ensure shared updated_at trigger helper exists ────────────────────────
+CREATE OR REPLACE FUNCTION set_updated_at()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$$;
 
 -- ── 1. Leads: Add estimated_value (used by CRM, CSV import & frontend) ──────
 ALTER TABLE leads
@@ -1778,11 +1873,12 @@ ALTER TABLE documents
 
 CREATE INDEX IF NOT EXISTS documents_workspace_idx ON documents(workspace_id, owner_id);
 
--- ── 5. Approval Queue: Add reason, risk_level & workspace scoping ───────────
+-- ── 5. Approval Queue: Add reason, risk_level, updated_at & workspace scoping ─
 ALTER TABLE approval_queue
   ADD COLUMN IF NOT EXISTS reason TEXT,
   ADD COLUMN IF NOT EXISTS risk_level TEXT NOT NULL DEFAULT 'medium',
-  ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default';
+  ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default',
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
 DO $$
 BEGIN
@@ -1793,7 +1889,29 @@ BEGIN
       ADD CONSTRAINT approval_risk_level_valid
       CHECK (risk_level IN ('low', 'medium', 'high', 'critical'));
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger WHERE tgname = 'approval_queue_updated_at'
+  ) THEN
+    CREATE TRIGGER approval_queue_updated_at
+      BEFORE UPDATE ON approval_queue
+      FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+  END IF;
 END $$;
+
+CREATE OR REPLACE FUNCTION expire_approvals()
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE v_count INTEGER;
+BEGIN
+  WITH expired AS (
+    UPDATE approval_queue SET status = 'expired', updated_at = now()
+    WHERE status = 'pending' AND expires_at < now()
+    RETURNING id
+  )
+  SELECT count(*) INTO v_count FROM expired;
+  RETURN v_count;
+END;
+$$;
 
 CREATE INDEX IF NOT EXISTS approval_queue_workspace_idx ON approval_queue(workspace_id, status, created_at DESC);
 
@@ -1843,7 +1961,6 @@ CREATE TABLE IF NOT EXISTS _schema_migrations (
 INSERT INTO _schema_migrations (version, file_name, checksum)
 VALUES ('010', '010_operational_schema_fixes.sql', 'manual_sql_editor_010')
 ON CONFLICT (version) DO NOTHING;
-
 -- <<< END SECTION: 010_operational_schema_fixes.sql <<<
 
 -- >>> BEGIN SECTION: 011_storage_and_worker_schedule.sql >>>
@@ -1952,10 +2069,24 @@ ON CONFLICT (job_type) DO UPDATE SET
 INSERT INTO _schema_migrations (version, file_name, checksum)
 VALUES ('011', '011_storage_and_worker_schedule.sql', 'manual_sql_editor_011')
 ON CONFLICT (version) DO NOTHING;
-
 -- <<< END SECTION: 011_storage_and_worker_schedule.sql <<<
 
--- >>> BEGIN SECTION: 006_vector_index.sql (match_document_chunks RPC only) >>>
+-- >>> BEGIN SECTION: 006_vector_index.sql >>>
+-- ============================================================
+-- Migration 006: Vector index for document_chunks
+-- RUN ONLY AFTER bulk ingestion is complete.
+-- Building an index on an empty or small table wastes resources.
+-- Requires at least ~100 chunks to be meaningful.
+-- ============================================================
+
+-- Deferred IVFFlat index creation:
+-- Do NOT execute inside a transaction or before document_chunks.embedding has fixed
+-- dimensions (e.g. vector(768)) and >= 100 rows. When ready, run manually outside a tx:
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS document_chunks_vector_idx
+--   ON document_chunks
+--   USING ivfflat (embedding vector_cosine_ops)
+--   WITH (lists = 100);
+
 -- match_document_chunks RPC function — called by RAG search
 CREATE OR REPLACE FUNCTION match_document_chunks(
   query_embedding vector,
@@ -1996,8 +2127,7 @@ BEGIN
   LIMIT match_count;
 END;
 $$;
-
--- <<< END SECTION: 006_vector_index.sql (match_document_chunks RPC only) <<<
+-- <<< END SECTION: 006_vector_index.sql <<<
 
 -- >>> BEGIN SECTION: 012_restore_v1_archive_data.sql >>>
 -- ============================================================================
@@ -2099,10 +2229,24 @@ BEGIN
 END $$;
 
 INSERT INTO _schema_migrations (version, file_name, checksum)
-VALUES ('012', '012_restore_v1_archive_data.sql', 'manual_sql_editor_012')
+VALUES
+  ('000', '000_v1_to_v2_reconcile.sql', 'canonical_bundle_000'),
+  ('001', '001_extensions_and_config.sql', 'canonical_bundle_001'),
+  ('002', '002_agents_and_workflows.sql', 'canonical_bundle_002'),
+  ('003', '003_business_layer.sql', 'canonical_bundle_003'),
+  ('004', '004_finance.sql', 'canonical_bundle_004'),
+  ('005', '005_knowledge_integrations_audit.sql', 'canonical_bundle_005'),
+  ('007', '007_memory_provenance_and_supersession.sql', 'canonical_bundle_007'),
+  ('008', '008_refresh_agent_definitions.sql', 'canonical_bundle_008'),
+  ('009', '009_revenue_operations_outreach.sql', 'canonical_bundle_009'),
+  ('010', '010_operational_schema_fixes.sql', 'canonical_bundle_010'),
+  ('011', '011_storage_and_worker_schedule.sql', 'canonical_bundle_011'),
+  ('006', '006_vector_index.sql', 'canonical_bundle_006'),
+  ('012', '012_restore_v1_archive_data.sql', 'canonical_bundle_012')
 ON CONFLICT (version) DO NOTHING;
-
 -- <<< END SECTION: 012_restore_v1_archive_data.sql <<<
+
+COMMIT;
 
 -- >>> BEGIN SECTION: VERIFICATION SUMMARY >>>
 SELECT
@@ -2115,5 +2259,9 @@ SELECT
     SELECT 1 FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public' AND p.proname = 'match_document_chunks'
-  ) AS match_document_chunks_ready;
--- <<< END SECTION: VERIFICATION SUMMARY >>>
+  ) AS match_document_chunks_ready,
+  EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'approval_queue' AND column_name = 'updated_at'
+  ) AS approval_queue_updated_at_ready;
+-- <<< END SECTION: VERIFICATION SUMMARY <<<

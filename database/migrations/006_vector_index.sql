@@ -5,12 +5,13 @@
 -- Requires at least ~100 chunks to be meaningful.
 -- ============================================================
 
--- Create IVFFlat index for cosine similarity search
--- lists=100 is appropriate for up to ~1M vectors; adjust for larger datasets
-CREATE INDEX CONCURRENTLY IF NOT EXISTS document_chunks_vector_idx
-  ON document_chunks
-  USING ivfflat (embedding vector_cosine_ops)
-  WITH (lists = 100);
+-- Deferred IVFFlat index creation:
+-- Do NOT execute inside a transaction or before document_chunks.embedding has fixed
+-- dimensions (e.g. vector(768)) and >= 100 rows. When ready, run manually outside a tx:
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS document_chunks_vector_idx
+--   ON document_chunks
+--   USING ivfflat (embedding vector_cosine_ops)
+--   WITH (lists = 100);
 
 -- match_document_chunks RPC function — called by RAG search
 CREATE OR REPLACE FUNCTION match_document_chunks(

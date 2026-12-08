@@ -160,7 +160,8 @@ async function getProviderKey(integrationId: string): Promise<string> {
 /** Discover configured LLM providers and their capabilities (L09-AC-01) */
 export async function getAvailableProviders(): Promise<ProviderCapability[]> {
   const groqPrimary = (config.integrations as Record<string, any>)?.groq?.primaryModel || 'llama-3.3-70b-versatile';
-  const geminiPrimary = (config.integrations as Record<string, any>)?.gemini?.primaryModel || 'gemini-1.5-flash';
+  const geminiPrimary = (config.integrations as Record<string, any>)?.gemini?.primaryModel || 'gemini-2.5-flash';
+  const openaiPrimary = (config.integrations as Record<string, any>)?.openai?.primaryModel || 'gpt-4o-mini';
 
   const providers: ProviderCapability[] = [
     {
@@ -180,6 +181,15 @@ export async function getAvailableProviders(): Promise<ProviderCapability[]> {
       embeddings: true,
       primaryModel: geminiPrimary,
       fallbackModel: 'gemini-1.5-pro',
+    },
+    {
+      provider: 'openai',
+      configured: false,
+      chat: true,
+      toolCalling: true,
+      embeddings: false,
+      primaryModel: openaiPrimary,
+      fallbackModel: 'gpt-4o',
     },
     {
       provider: 'cloudflare',
@@ -516,15 +526,27 @@ export async function llmCall(messages: LLMMessage[], options: LLMOptions = {}):
   const requiresTools = Boolean(options.tools && options.tools.length > 0);
   const providers: Array<{ name: string; fn: () => Promise<LLMResponse> }> = [];
 
+  const optionsForProvider = (providerName: string): LLMOptions => {
+    if (!options.model) return options;
+    const knownModel = AVAILABLE_MODELS.find(m => m.id === options.model);
+    if (knownModel && knownModel.provider !== providerName) {
+      return { ...options, model: undefined };
+    }
+    return options;
+  };
+
   const providerMap: Record<string, () => Promise<LLMResponse>> = {
-    groq: () => callGroq(messages, options),
-    gemini: () => callGemini(messages, options),
-    openai: () => callOpenAI(messages, options),
-    cloudflare: () => callCloudflare(messages, options),
+    groq: () => callGroq(messages, optionsForProvider('groq')),
+    gemini: () => callGemini(messages, optionsForProvider('gemini')),
+    openai: () => callOpenAI(messages, optionsForProvider('openai')),
+    cloudflare: () => callCloudflare(messages, optionsForProvider('cloudflare')),
   };
 
   // If user requested a specific provider explicitly
   if (options.provider && providerMap[options.provider]) {
+    if (requiresTools && options.provider === 'cloudflare') {
+      throw new Error("Provider 'cloudflare' does not support tool calling");
+    }
     providers.push({ name: options.provider, fn: providerMap[options.provider] });
   }
 
@@ -569,7 +591,9 @@ export async function llmCall(messages: LLMMessage[], options: LLMOptions = {}):
 }
 
 /** Generate embeddings — Gemini primary, returns float[] */
-export async function generateEmbedding(text: string): Promise<{ embedding: number[]; model: string }> {
+export async function generateEmbedding(text: string, timeoutMs: number = 15000): Promise<{ embedding: number[]; model: string }> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const key = await getProviderKey('gemini');
     const model = 'text-embedding-004';
@@ -580,6 +604,7 @@ export async function generateEmbedding(text: string): Promise<{ embedding: numb
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({ model: `models/${model}`, content: { parts: [{ text }] } }),
+      signal: controller.signal as any,
     });
 
     if (!resp.ok) throw new Error(`Gemini embeddings error: ${resp.status}`);
@@ -588,5 +613,7 @@ export async function generateEmbedding(text: string): Promise<{ embedding: numb
   } catch (err) {
     logger.warn('Embedding generation failed', { err });
     throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }

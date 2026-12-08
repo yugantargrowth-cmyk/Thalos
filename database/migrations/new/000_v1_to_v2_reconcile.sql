@@ -36,6 +36,16 @@ BEGIN
     END IF;
   END IF;
 
+  IF EXISTS (
+    SELECT 1 FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_class tbl ON tbl.oid = i.indrelid
+    JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+    WHERE ns.nspname = 'public' AND tbl.relname = 'leads_v1_archive' AND idx.relname = 'leads_pkey'
+  ) THEN
+    ALTER INDEX IF EXISTS public.leads_pkey RENAME TO v1_archive_leads_pkey;
+  END IF;
+
   -- 2. Reconcile v1 'clients' if it exists WITHOUT canonical v2 column 'business_name'
   IF EXISTS (
     SELECT 1 FROM information_schema.tables
@@ -52,6 +62,16 @@ BEGIN
       ALTER INDEX IF EXISTS public.clients_status_idx RENAME TO v1_archive_clients_status_idx;
       ALTER INDEX IF EXISTS public.clients_fts_idx RENAME TO v1_archive_clients_fts_idx;
     END IF;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_class tbl ON tbl.oid = i.indrelid
+    JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+    WHERE ns.nspname = 'public' AND tbl.relname = 'clients_v1_archive' AND idx.relname = 'clients_pkey'
+  ) THEN
+    ALTER INDEX IF EXISTS public.clients_pkey RENAME TO v1_archive_clients_pkey;
   END IF;
 
   -- 3. Reconcile v1 'audit_log' if it exists WITHOUT canonical v2 column 'event_type'
@@ -71,5 +91,15 @@ BEGIN
       ALTER INDEX IF EXISTS public.audit_log_entity_idx RENAME TO v1_archive_audit_log_entity_idx;
       ALTER INDEX IF EXISTS public.audit_log_created_idx RENAME TO v1_archive_audit_log_created_idx;
     END IF;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_class tbl ON tbl.oid = i.indrelid
+    JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+    WHERE ns.nspname = 'public' AND tbl.relname = 'audit_log_v1_archive' AND idx.relname = 'audit_log_pkey'
+  ) THEN
+    ALTER INDEX IF EXISTS public.audit_log_pkey RENAME TO v1_archive_audit_log_pkey;
   END IF;
 END $$;

@@ -30,9 +30,11 @@ frontend/.next/
 frontend/out/
 tmp_frontend_extract/
 
-# Uploads / temp
+# Uploads / temp / backups
 uploads/
 tmp/
+backups/
+*.sql.enc
 .vercel
 .env*
 .thalos.vault.json

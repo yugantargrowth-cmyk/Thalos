@@ -5,6 +5,15 @@
 -- Safe & Idempotent: Uses IF NOT EXISTS / ON CONFLICT DO NOTHING; no DROP/TRUNCATE.
 -- ============================================================================
 
+-- ── 0. Ensure shared updated_at trigger helper exists ────────────────────────
+CREATE OR REPLACE FUNCTION set_updated_at()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$$;
+
 -- ── 1. Leads: Add estimated_value (used by CRM, CSV import & frontend) ──────
 ALTER TABLE leads
   ADD COLUMN IF NOT EXISTS estimated_value NUMERIC(12,2);
@@ -62,11 +71,12 @@ ALTER TABLE documents
 
 CREATE INDEX IF NOT EXISTS documents_workspace_idx ON documents(workspace_id, owner_id);
 
--- ── 5. Approval Queue: Add reason, risk_level & workspace scoping ───────────
+-- ── 5. Approval Queue: Add reason, risk_level, updated_at & workspace scoping ─
 ALTER TABLE approval_queue
   ADD COLUMN IF NOT EXISTS reason TEXT,
   ADD COLUMN IF NOT EXISTS risk_level TEXT NOT NULL DEFAULT 'medium',
-  ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default';
+  ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default',
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
 DO $$
 BEGIN
@@ -77,7 +87,29 @@ BEGIN
       ADD CONSTRAINT approval_risk_level_valid
       CHECK (risk_level IN ('low', 'medium', 'high', 'critical'));
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger WHERE tgname = 'approval_queue_updated_at'
+  ) THEN
+    CREATE TRIGGER approval_queue_updated_at
+      BEFORE UPDATE ON approval_queue
+      FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+  END IF;
 END $$;
+
+CREATE OR REPLACE FUNCTION expire_approvals()
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE v_count INTEGER;
+BEGIN
+  WITH expired AS (
+    UPDATE approval_queue SET status = 'expired', updated_at = now()
+    WHERE status = 'pending' AND expires_at < now()
+    RETURNING id
+  )
+  SELECT count(*) INTO v_count FROM expired;
+  RETURN v_count;
+END;
+$$;
 
 CREATE INDEX IF NOT EXISTS approval_queue_workspace_idx ON approval_queue(workspace_id, status, created_at DESC);
 

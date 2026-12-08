@@ -85,7 +85,14 @@ router.post('/queue/retry-dead-letter', async (_req: Request, res: Response): Pr
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('jobs')
-    .update({ status: 'queued', attempt: 0, dead_letter_at: null, dead_letter_reason: null })
+    .update({
+      status: 'queued',
+      attempt: 0,
+      error: null,
+      next_attempt_at: new Date().toISOString(),
+      dead_letter_at: null,
+      dead_letter_reason: null,
+    })
     .eq('status', 'dead_letter')
     .select();
   if (error) throw new AppError(500, 'Failed to retry dead letter jobs', error.message);

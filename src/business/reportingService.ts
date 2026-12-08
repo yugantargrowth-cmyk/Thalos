@@ -76,6 +76,10 @@ export class ReportingService {
       supabase.from('payments').select('amount'),
     ]);
 
+    if (clientsRes.error) throw new Error(`Failed to load clients for revenue report: ${clientsRes.error.message}`);
+    if (invoicesRes.error) throw new Error(`Failed to load invoices for revenue report: ${invoicesRes.error.message}`);
+    if (paymentsRes.error) throw new Error(`Failed to load payments for revenue report: ${paymentsRes.error.message}`);
+
     const activeClients = clientsRes.data ?? [];
     const invoices = invoicesRes.data ?? [];
     const payments = paymentsRes.data ?? [];

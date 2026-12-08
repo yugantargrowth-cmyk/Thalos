@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS lead_imports (
 CREATE INDEX IF NOT EXISTS lead_imports_workspace_idx ON lead_imports(workspace_id, owner_id, created_at DESC);
 
 ALTER TABLE lead_imports ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON lead_imports;
 CREATE POLICY "service_role_only" ON lead_imports USING (auth.role() = 'service_role');
 
 -- ── 4. Message Templates ─────────────────────────────────────
@@ -99,11 +100,13 @@ CREATE TABLE IF NOT EXISTS message_templates (
 
 CREATE INDEX IF NOT EXISTS message_templates_workspace_idx ON message_templates(workspace_id, owner_id, category);
 
+DROP TRIGGER IF EXISTS message_templates_updated_at ON message_templates;
 CREATE TRIGGER message_templates_updated_at
   BEFORE UPDATE ON message_templates
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE message_templates ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON message_templates;
 CREATE POLICY "service_role_only" ON message_templates USING (auth.role() = 'service_role');
 
 INSERT INTO message_templates (id, name, category, channel, body, variables, is_system, created_by)
@@ -175,6 +178,7 @@ CREATE INDEX IF NOT EXISTS outreach_attachments_workspace_idx ON outreach_attach
 CREATE INDEX IF NOT EXISTS outreach_attachments_checksum_idx ON outreach_attachments(checksum_sha256);
 
 ALTER TABLE outreach_attachments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON outreach_attachments;
 CREATE POLICY "service_role_only" ON outreach_attachments USING (auth.role() = 'service_role');
 
 -- ── 6. Outreach Campaigns ────────────────────────────────────
@@ -201,11 +205,13 @@ CREATE TABLE IF NOT EXISTS outreach_campaigns (
 
 CREATE INDEX IF NOT EXISTS outreach_campaigns_workspace_idx ON outreach_campaigns(workspace_id, owner_id, created_at DESC);
 
+DROP TRIGGER IF EXISTS outreach_campaigns_updated_at ON outreach_campaigns;
 CREATE TRIGGER outreach_campaigns_updated_at
   BEFORE UPDATE ON outreach_campaigns
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE outreach_campaigns ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON outreach_campaigns;
 CREATE POLICY "service_role_only" ON outreach_campaigns USING (auth.role() = 'service_role');
 
 -- ── 7. Outreach Messages & Communication History ─────────────
@@ -256,9 +262,11 @@ CREATE INDEX IF NOT EXISTS outreach_messages_campaign_idx ON outreach_messages(c
 CREATE INDEX IF NOT EXISTS outreach_messages_lead_idx ON outreach_messages(lead_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS outreach_messages_status_idx ON outreach_messages(status);
 
+DROP TRIGGER IF EXISTS outreach_messages_updated_at ON outreach_messages;
 CREATE TRIGGER outreach_messages_updated_at
   BEFORE UPDATE ON outreach_messages
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE outreach_messages ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON outreach_messages;
 CREATE POLICY "service_role_only" ON outreach_messages USING (auth.role() = 'service_role');

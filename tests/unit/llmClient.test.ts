@@ -51,7 +51,7 @@ describe('LLM Client and Provider Abstraction (L09-AC-01, L09-AC-02, L09-AC-03, 
     });
 
     const providers = await getAvailableProviders();
-    expect(providers.length).toBe(3);
+    expect(providers.length).toBe(4);
 
     const groq = providers.find(p => p.provider === 'groq');
     expect(groq?.chat).toBe(true);
@@ -61,6 +61,10 @@ describe('LLM Client and Provider Abstraction (L09-AC-01, L09-AC-02, L09-AC-03, 
     expect(gemini?.chat).toBe(true);
     expect(gemini?.toolCalling).toBe(true);
     expect(gemini?.embeddings).toBe(true);
+
+    const openai = providers.find(p => p.provider === 'openai');
+    expect(openai?.chat).toBe(true);
+    expect(openai?.toolCalling).toBe(true);
 
     const cf = providers.find(p => p.provider === 'cloudflare');
     expect(cf?.chat).toBe(true);

@@ -35,8 +35,9 @@ const TOOL_PARAMS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       url: { type: 'string', description: 'Public social media profile URL' },
+      platform: { type: 'string', enum: ['instagram', 'linkedin', 'facebook', 'twitter', 'youtube'], description: 'Social media platform name' },
+      handle: { type: 'string', description: 'Public social media handle or username' },
     },
-    required: ['url'],
   },
   search_knowledge: {
     type: 'object',

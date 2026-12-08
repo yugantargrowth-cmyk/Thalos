@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS agents (
   CONSTRAINT agent_risk_valid CHECK (risk_classification IN ('low','medium','high','critical'))
 );
 
+DROP TRIGGER IF EXISTS agents_updated_at ON agents;
 CREATE TRIGGER agents_updated_at
   BEFORE UPDATE ON agents
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -102,6 +103,7 @@ ON CONFLICT (agent_id) DO UPDATE SET
   updated_at = now();
 
 ALTER TABLE agents ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON agents;
 CREATE POLICY "service_role_only" ON agents USING (auth.role() = 'service_role');
 
 -- ── Tool Definitions ─────────────────────────────────────────
@@ -135,6 +137,7 @@ CREATE TABLE IF NOT EXISTS tools (
   CONSTRAINT tool_status_valid CHECK (status IN ('available','disabled','needs_configuration','deprecated'))
 );
 
+DROP TRIGGER IF EXISTS tools_updated_at ON tools;
 CREATE TRIGGER tools_updated_at
   BEFORE UPDATE ON tools
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -171,6 +174,7 @@ ON CONFLICT (tool_id) DO UPDATE SET
   updated_at = now();
 
 ALTER TABLE tools ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON tools;
 CREATE POLICY "service_role_only" ON tools USING (auth.role() = 'service_role');
 
 -- ── Workflow Definitions ──────────────────────────────────────
@@ -193,11 +197,13 @@ CREATE TABLE IF NOT EXISTS workflow_definitions (
   updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+DROP TRIGGER IF EXISTS workflow_definitions_updated_at ON workflow_definitions;
 CREATE TRIGGER workflow_definitions_updated_at
   BEFORE UPDATE ON workflow_definitions
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE workflow_definitions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON workflow_definitions;
 CREATE POLICY "service_role_only" ON workflow_definitions USING (auth.role() = 'service_role');
 
 -- Seed the 7 required workflow definitions
@@ -268,15 +274,17 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   ))
 );
 
-CREATE UNIQUE INDEX workflow_run_number_idx ON workflow_runs(workflow_id, run_number);
-CREATE INDEX workflow_runs_status_idx ON workflow_runs(status);
-CREATE INDEX workflow_runs_created_at_idx ON workflow_runs(created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_run_number_idx ON workflow_runs(workflow_id, run_number);
+CREATE INDEX IF NOT EXISTS workflow_runs_status_idx ON workflow_runs(status);
+CREATE INDEX IF NOT EXISTS workflow_runs_created_at_idx ON workflow_runs(created_at DESC);
 
+DROP TRIGGER IF EXISTS workflow_runs_updated_at ON workflow_runs;
 CREATE TRIGGER workflow_runs_updated_at
   BEFORE UPDATE ON workflow_runs
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE workflow_runs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON workflow_runs;
 CREATE POLICY "service_role_only" ON workflow_runs USING (auth.role() = 'service_role');
 
 -- ── Durable Job Queue ─────────────────────────────────────────
@@ -314,19 +322,21 @@ CREATE TABLE IF NOT EXISTS jobs (
   CONSTRAINT job_max_attempts_positive CHECK (max_attempts > 0)
 );
 
-CREATE INDEX jobs_claimable_idx ON jobs(status, priority, next_attempt_at)
+CREATE INDEX IF NOT EXISTS jobs_claimable_idx ON jobs(status, priority, next_attempt_at)
   WHERE status = 'queued';
-CREATE INDEX jobs_lease_expiry_idx ON jobs(lease_expires_at)
+CREATE INDEX IF NOT EXISTS jobs_lease_expiry_idx ON jobs(lease_expires_at)
   WHERE status = 'claimed';
-CREATE INDEX jobs_dead_letter_idx ON jobs(dead_letter_at)
+CREATE INDEX IF NOT EXISTS jobs_dead_letter_idx ON jobs(dead_letter_at)
   WHERE status = 'dead_letter';
-CREATE INDEX jobs_workflow_run_idx ON jobs(workflow_run_id);
+CREATE INDEX IF NOT EXISTS jobs_workflow_run_idx ON jobs(workflow_run_id);
 
+DROP TRIGGER IF EXISTS jobs_updated_at ON jobs;
 CREATE TRIGGER jobs_updated_at
   BEFORE UPDATE ON jobs
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE jobs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON jobs;
 CREATE POLICY "service_role_only" ON jobs USING (auth.role() = 'service_role');
 
 -- Atomic job claim function — FOR UPDATE SKIP LOCKED prevents double-claims

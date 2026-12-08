@@ -41,18 +41,20 @@ CREATE TABLE IF NOT EXISTS documents (
   ))
 );
 
-CREATE INDEX documents_status_idx ON documents(status);
-CREATE INDEX documents_category_idx ON documents(category);
-CREATE INDEX documents_checksum_idx ON documents(checksum_sha256);
+CREATE INDEX IF NOT EXISTS documents_status_idx ON documents(status);
+CREATE INDEX IF NOT EXISTS documents_category_idx ON documents(category);
+CREATE INDEX IF NOT EXISTS documents_checksum_idx ON documents(checksum_sha256);
 -- FTS on document title
-CREATE INDEX documents_fts_idx ON documents
+CREATE INDEX IF NOT EXISTS documents_fts_idx ON documents
   USING gin(to_tsvector('english', title || ' ' || COALESCE(original_filename,'')));
 
+DROP TRIGGER IF EXISTS documents_updated_at ON documents;
 CREATE TRIGGER documents_updated_at
   BEFORE UPDATE ON documents
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON documents;
 CREATE POLICY "service_role_only" ON documents USING (auth.role() = 'service_role');
 
 -- ── Document Chunks ───────────────────────────────────────────
@@ -73,14 +75,15 @@ CREATE TABLE IF NOT EXISTS document_chunks (
   UNIQUE(document_id, chunk_index)
 );
 
-CREATE INDEX document_chunks_document_idx ON document_chunks(document_id);
-CREATE INDEX document_chunks_fts_idx ON document_chunks USING gin(fts_vector);
+CREATE INDEX IF NOT EXISTS document_chunks_document_idx ON document_chunks(document_id);
+CREATE INDEX IF NOT EXISTS document_chunks_fts_idx ON document_chunks USING gin(fts_vector);
 -- Vector index — created after embeddings are populated
 -- CREATE INDEX document_chunks_vector_idx ON document_chunks
 --   USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
 -- NOTE: Create this index AFTER bulk embedding. See scripts/create_vector_index.sql
 
 ALTER TABLE document_chunks ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON document_chunks;
 CREATE POLICY "service_role_only" ON document_chunks USING (auth.role() = 'service_role');
 
 -- ── Knowledge Nodes (structured business knowledge) ───────────
@@ -100,15 +103,17 @@ CREATE TABLE IF NOT EXISTS knowledge_nodes (
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX knowledge_nodes_fts_idx ON knowledge_nodes USING gin(fts_vector);
-CREATE INDEX knowledge_nodes_category_idx ON knowledge_nodes(category);
-CREATE INDEX knowledge_nodes_tags_idx ON knowledge_nodes USING gin(tags);
+CREATE INDEX IF NOT EXISTS knowledge_nodes_fts_idx ON knowledge_nodes USING gin(fts_vector);
+CREATE INDEX IF NOT EXISTS knowledge_nodes_category_idx ON knowledge_nodes(category);
+CREATE INDEX IF NOT EXISTS knowledge_nodes_tags_idx ON knowledge_nodes USING gin(tags);
 
+DROP TRIGGER IF EXISTS knowledge_nodes_updated_at ON knowledge_nodes;
 CREATE TRIGGER knowledge_nodes_updated_at
   BEFORE UPDATE ON knowledge_nodes
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE knowledge_nodes ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON knowledge_nodes;
 CREATE POLICY "service_role_only" ON knowledge_nodes USING (auth.role() = 'service_role');
 
 -- ── Integrations (provider metadata — NO plaintext secrets) ──
@@ -161,13 +166,15 @@ INSERT INTO integrations (integration_id, display_name, provider_type, status, c
 ('n8n',        'n8n (External)',       'automation','disabled',       ARRAY['automation'],            null, '{"note":"n8n is not part of the initial THALOS architecture. This integration is reserved for future use. Do not enable without founder approval of a separate n8n deployment."}'::jsonb)
 ON CONFLICT (integration_id) DO NOTHING;
 
-CREATE INDEX integrations_status_idx ON integrations(status);
+CREATE INDEX IF NOT EXISTS integrations_status_idx ON integrations(status);
 
+DROP TRIGGER IF EXISTS integrations_updated_at ON integrations;
 CREATE TRIGGER integrations_updated_at
   BEFORE UPDATE ON integrations
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE integrations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON integrations;
 CREATE POLICY "service_role_only" ON integrations USING (auth.role() = 'service_role');
 
 -- ── Integration Health Tests ───────────────────────────────────
@@ -182,9 +189,10 @@ CREATE TABLE IF NOT EXISTS integration_health_tests (
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- Read-only history: no UPDATE or DELETE
-CREATE INDEX integration_health_integration_idx ON integration_health_tests(integration_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS integration_health_integration_idx ON integration_health_tests(integration_id, created_at DESC);
 
 ALTER TABLE integration_health_tests ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON integration_health_tests;
 CREATE POLICY "service_role_only" ON integration_health_tests USING (auth.role() = 'service_role');
 
 -- ── Tool Execution History ────────────────────────────────────
@@ -211,10 +219,11 @@ CREATE TABLE IF NOT EXISTS tool_executions (
   ))
 );
 
-CREATE INDEX tool_executions_tool_idx ON tool_executions(tool_id, created_at DESC);
-CREATE INDEX tool_executions_job_idx ON tool_executions(job_id);
+CREATE INDEX IF NOT EXISTS tool_executions_tool_idx ON tool_executions(tool_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS tool_executions_job_idx ON tool_executions(job_id);
 
 ALTER TABLE tool_executions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON tool_executions;
 CREATE POLICY "service_role_only" ON tool_executions USING (auth.role() = 'service_role');
 
 -- ── Conversations and Daily Briefs ────────────────────────────
@@ -228,11 +237,13 @@ CREATE TABLE IF NOT EXISTS conversations (
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+DROP TRIGGER IF EXISTS conversations_updated_at ON conversations;
 CREATE TRIGGER conversations_updated_at
   BEFORE UPDATE ON conversations
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE conversations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON conversations;
 CREATE POLICY "service_role_only" ON conversations USING (auth.role() = 'service_role');
 
 CREATE TABLE IF NOT EXISTS daily_briefs (
@@ -246,6 +257,7 @@ CREATE TABLE IF NOT EXISTS daily_briefs (
 );
 
 ALTER TABLE daily_briefs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_only" ON daily_briefs;
 CREATE POLICY "service_role_only" ON daily_briefs USING (auth.role() = 'service_role');
 
 -- ── Append-Only Audit Log ─────────────────────────────────────
@@ -269,17 +281,20 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS audit_log_immutable ON audit_log;
 CREATE TRIGGER audit_log_immutable
   BEFORE UPDATE OR DELETE ON audit_log
   FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation();
 
-CREATE INDEX audit_log_event_idx ON audit_log(event_type, created_at DESC);
-CREATE INDEX audit_log_entity_idx ON audit_log(entity_type, entity_id);
-CREATE INDEX audit_log_created_idx ON audit_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_log_event_idx ON audit_log(event_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_log_entity_idx ON audit_log(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS audit_log_created_idx ON audit_log(created_at DESC);
 
 ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
 -- Audit log: readable but not writable from service role (service role uses INSERT only)
+DROP POLICY IF EXISTS "service_role_insert_only" ON audit_log;
 CREATE POLICY "service_role_insert_only" ON audit_log
   FOR INSERT WITH CHECK (auth.role() = 'service_role');
+DROP POLICY IF EXISTS "service_role_select" ON audit_log;
 CREATE POLICY "service_role_select" ON audit_log
   FOR SELECT USING (auth.role() = 'service_role');

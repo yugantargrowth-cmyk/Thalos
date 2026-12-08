@@ -58,33 +58,36 @@ export async function getQueueMetrics(worker?: WorkerService): Promise<QueueMetr
     const statuses = ['queued', 'claimed', 'running', 'failed', 'dead_letter', 'completed'] as const;
     await Promise.all(
       statuses.map(async (status) => {
-        const { count } = await supabase
+        const { count, error } = await supabase
           .from('jobs')
           .select('*', { count: 'exact', head: true })
           .eq('status', status);
+        if (error) throw new Error(`jobs(${status}) count failed: ${error.message}`);
         metrics.breakdown[status] = count ?? 0;
       })
     );
 
     // 2. Retry wait jobs (queued with attempt > 0)
-    const { count: retryWait } = await supabase
+    const { count: retryWait, error: retryErr } = await supabase
       .from('jobs')
       .select('*', { count: 'exact', head: true })
       .eq('status', 'queued')
       .gt('attempt', 0);
+    if (retryErr) throw new Error(`jobs(retry_wait) count failed: ${retryErr.message}`);
     metrics.breakdown.retry_wait = retryWait ?? 0;
 
     // 3. Queue depth is active pending: queued + claimed + running
     metrics.depth = metrics.breakdown.queued + metrics.breakdown.claimed + metrics.breakdown.running;
 
     // 4. Oldest queued job age
-    const { data: oldest } = await supabase
+    const { data: oldest, error: oldestErr } = await supabase
       .from('jobs')
       .select('created_at')
       .eq('status', 'queued')
       .order('created_at', { ascending: true })
       .limit(1)
       .maybeSingle();
+    if (oldestErr) throw new Error(`jobs(oldest) query failed: ${oldestErr.message}`);
 
     if (oldest && oldest.created_at) {
       const createdMs = Date.parse(oldest.created_at);
@@ -94,12 +97,13 @@ export async function getQueueMetrics(worker?: WorkerService): Promise<QueueMetr
     }
 
     // 5. Active unexpired leases
-    const { count: activeLeases } = await supabase
+    const { count: activeLeases, error: leaseErr } = await supabase
       .from('jobs')
       .select('*', { count: 'exact', head: true })
       .eq('status', 'claimed')
       .gt('lease_expires_at', new Date(now).toISOString());
-    metrics.active_leases = activeLeases ?? metrics.breakdown.claimed;
+    if (leaseErr) throw new Error(`jobs(active_leases) count failed: ${leaseErr.message}`);
+    metrics.active_leases = activeLeases ?? 0;
   } catch (err) {
     logger.warn('Failed to retrieve full queue metrics from database', {
       error: err instanceof Error ? err.message : String(err),

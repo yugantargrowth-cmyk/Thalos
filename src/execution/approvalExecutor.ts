@@ -74,6 +74,7 @@ export async function executeApprovedAction(approval: ApprovalRecord): Promise<E
       inputs,
       is_approved: true,
       workflow_run_id: workflowRunId ?? undefined,
+      idempotency_key: `approval_${approval.id}`,
     });
 
     if (result.success) {
