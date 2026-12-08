@@ -1371,6 +1371,18 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
   const [supabaseServiceRoleKey, setSupabaseServiceRoleKey] = useState("")
   const [groqKey, setGroqKey] = useState("")
   const [geminiKey, setGeminiKey] = useState("")
+  const [groqModel, setGroqModel] = useState("")
+
+  const GROQ_MODELS = [
+    { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B Versatile (Default)" },
+    { id: "llama-3.1-8b-instant", label: "Llama 3.1 8B Instant (Ultra Fast)" },
+    { id: "deepseek-r1-distill-llama-70b", label: "DeepSeek R1 Distill 70B (Reasoning)" },
+    { id: "mixtral-8x7b-32768", label: "Mixtral 8x7B 32K" },
+    { id: "gemma2-9b-it", label: "Gemma 2 9B IT" },
+    { id: "llama-3.1-70b-versatile", label: "Llama 3.1 70B Versatile" },
+    { id: "llama3-70b-8192", label: "Llama 3 70B" },
+    { id: "llama3-8b-8192", label: "Llama 3 8B" },
+  ]
 
   // Voice Settings State
   const [voiceConfig, setVoiceConfig] = useState<VoiceSettings>(() => getStoredVoiceSettings())
@@ -1719,6 +1731,30 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
                 onChange={(e) => setGroqKey(e.target.value)}
               />
             </label>
+            <label className="form-field" style={{ marginTop: "8px" }}>
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>
+                Active Model {groqStatus?.primaryModel ? `· current: ${groqStatus.primaryModel}` : ""}
+              </span>
+              <select
+                value={groqModel}
+                onChange={(e) => setGroqModel(e.target.value)}
+                style={{
+                  background: "#0d1f2d",
+                  border: "1px solid #1e3a4a",
+                  borderRadius: "6px",
+                  color: groqModel ? "#e2f0f7" : "#8daab9",
+                  fontSize: "12px",
+                  padding: "8px 10px",
+                  width: "100%",
+                  outline: "none",
+                }}
+              >
+                <option value="">— keep current model —</option>
+                {GROQ_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+            </label>
             {renderProviderTelemetry("groq", "Groq Cloud")}
             <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" }}>
               <button type="button" className="secondary-action" onClick={() => void testConnection("groq")}>
@@ -1772,6 +1808,7 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
                 if (supabaseUrl.trim()) payload.supabaseUrl = supabaseUrl.trim()
                 if (supabaseServiceRoleKey.trim()) payload.supabaseServiceRoleKey = supabaseServiceRoleKey.trim()
                 if (groqKey.trim()) payload.groqApiKey = groqKey.trim()
+                if (groqModel.trim()) payload.groqPrimaryModel = groqModel.trim()
                 if (geminiKey.trim()) payload.geminiApiKey = geminiKey.trim()
 
                 if (Object.keys(payload).length === 0) {
@@ -1782,6 +1819,7 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
                 await saveBackendSettings(payload)
                 setSupabaseServiceRoleKey("")
                 setGroqKey("")
+                setGroqModel("")
                 setGeminiKey("")
                 setSaveKeysNotice("✓ Encrypted & saved on server. Running live check…")
                 await loadStatus(true)
