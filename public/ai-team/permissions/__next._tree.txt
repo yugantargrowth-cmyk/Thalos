@@ -1,4 +1,4 @@
 :HL["/_next/static/chunks/1l8cvd-nmzd9d.css","style"]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":{"n":"segments","t":"c","k":"ai-team/permissions","s":[]},"h":96,"c":"$Q2"}]]
-0:{"b":"21CiC60jbHy2jAEvBMgAK","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"aHe21GQTzqRSDhxVWBxou","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

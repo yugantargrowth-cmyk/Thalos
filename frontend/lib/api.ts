@@ -119,6 +119,9 @@ export async function loginWithPin(pin: string): Promise<{ token: string; expire
   const data = await res.json()
   if (data.token) {
     setStoredToken(data.token)
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("thalos_auth_authenticated"))
+    }
   }
   return data
 }

@@ -195,6 +195,9 @@ function MobileCommandBar({
 }
 
 function reducer(state: DemoState, action: any): DemoState {
+  if (action.type === "hydrate-saved-state") {
+    return action.state
+  }
   if (action.type === "merge-backend-data") {
     const updated = {
       ...state,
@@ -976,7 +979,9 @@ export default function ThalosApp({
   const pathname = usePathname()
   const router = useRouter()
 
-  const [data, dispatch] = useReducer(reducer, undefined, loadSavedState)
+  const [data, dispatch] = useReducer(reducer, EMPTY_LIVE_STATE)
+  const [mounted, setMounted] = useState(false)
+  const [hasAuthToken, setHasAuthToken] = useState(false)
   const [selectedRecord, setSelectedRecord] = useState<string | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [notice, setNotice] = useState("")
@@ -1282,20 +1287,28 @@ export default function ThalosApp({
     if (anyFulfilled) setIsLiveConnected(true)
   }
 
-  // Auto-connect and sync backend live data on mount
+  // Hydrate client-only state after mount, then auto-connect and sync backend live data
   useEffect(() => {
-    let mounted = true
+    let active = true
+    setMounted(true)
+
+    const saved = loadSavedState()
+    dispatch({ type: "hydrate-saved-state", state: saved })
+
+    const initialToken = getStoredToken()
+    setHasAuthToken(Boolean(initialToken))
 
     async function syncBackend() {
       try {
-        let token = getStoredToken()
+        let token = initialToken
         if (!token) {
           try {
             const authStatus = await fetchAuthStatus()
             if (authStatus?.usingDefaultPin) {
               const authRes = await loginWithPin("1234")
               token = authRes.token
-            } else if (mounted) {
+              if (active && token) setHasAuthToken(true)
+            } else if (active) {
               setPinModalOpen(true)
             }
           } catch {
@@ -1303,7 +1316,7 @@ export default function ThalosApp({
           }
         }
         if (token) {
-          await hydrateAllFromBackend(() => mounted)
+          await hydrateAllFromBackend(() => active)
         }
       } catch (e) {
         console.warn("Backend live sync offline or unauthenticated:", e)
@@ -1312,11 +1325,17 @@ export default function ThalosApp({
 
     syncBackend()
 
-    const handleAuthReq = () => setPinModalOpen(true)
+    const handleAuthReq = () => {
+      setHasAuthToken(Boolean(getStoredToken()))
+      setPinModalOpen(true)
+    }
+    const handleAuthOk = () => setHasAuthToken(true)
     window.addEventListener("thalos_auth_required", handleAuthReq)
+    window.addEventListener("thalos_auth_authenticated", handleAuthOk)
     return () => {
-      mounted = false
+      active = false
       window.removeEventListener("thalos_auth_required", handleAuthReq)
+      window.removeEventListener("thalos_auth_authenticated", handleAuthOk)
     }
   }, [])
 
@@ -1327,6 +1346,7 @@ export default function ThalosApp({
     setAuthError("")
     try {
       await loginWithPin(pinInput.trim())
+      setHasAuthToken(true)
       setPinModalOpen(false)
       setPinInput("")
       setIsLiveConnected(true)
@@ -1370,7 +1390,7 @@ export default function ThalosApp({
           </span>
           <span className="topbar-divider topbar-date-divider" />
           <span className="topbar-date">
-            Ahmedabad (IST) <span>·</span> {new Date().toLocaleDateString("en-IN", { weekday: "short", month: "short", day: "numeric" })}
+            Ahmedabad (IST){mounted ? <> <span>·</span> {new Date().toLocaleDateString("en-IN", { weekday: "short", month: "short", day: "numeric" })}</> : null}
           </span>
         </div>
 
@@ -1444,11 +1464,11 @@ export default function ThalosApp({
           <button
             type="button"
             className="icon-button top-action"
-            title={getStoredToken() ? "Owner Authenticated to Express API" : "Enter Owner PIN to Authenticate"}
+            title={mounted && hasAuthToken ? "Owner Authenticated to Express API" : "Enter Owner PIN to Authenticate"}
             aria-label="Auth status"
             onClick={() => setPinModalOpen(true)}
           >
-            {getStoredToken() ? <Unlock size={16} style={{ color: "#54d9c7" }} /> : <Lock size={16} style={{ color: "#e0ba7e" }} />}
+            {mounted && hasAuthToken ? <Unlock size={16} style={{ color: "#54d9c7" }} /> : <Lock size={16} style={{ color: "#e0ba7e" }} />}
           </button>
 
           <button

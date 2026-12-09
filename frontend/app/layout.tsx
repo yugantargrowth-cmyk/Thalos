@@ -1,4 +1,3 @@
-import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
 import { PwaProvider } from '@/components/pwa-runtime'
@@ -55,7 +54,6 @@ export default function RootLayout({
           <div id="view-settings" role="tabpanel"></div>
         </div>
         <PwaProvider>{children}</PwaProvider>
-        {process.env.NODE_ENV === 'production' && <Analytics />}
       </body>
     </html>
   )

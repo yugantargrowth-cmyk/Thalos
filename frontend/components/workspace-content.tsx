@@ -22,7 +22,7 @@ import {
   uploadBackendDocument, searchBackendKnowledge, fetchBackendDocuments,
   fetchBackendQueue, apiFetch, fetchBackendTools, fetchModelsCatalogue,
   testBackendIntegration, saveBackendSettings, fetchIntegrationsStatus, buildApiUrl,
-  getDailyBrief, fetchBackendAgents, delegateToBackendAgent, fetchBackendWorkers, controlBackendWorker
+  getDailyBrief, getStoredToken, fetchBackendAgents, delegateToBackendAgent, fetchBackendWorkers, controlBackendWorker
 } from "@/lib/api"
 import {
   LeadCrmWorkspace,
@@ -91,7 +91,16 @@ function OverviewDailyBriefCard() {
   }
 
   useEffect(() => {
-    loadBrief(false)
+    if (getStoredToken()) {
+      loadBrief(false)
+    }
+    const onAuthenticated = () => {
+      loadBrief(false)
+    }
+    window.addEventListener("thalos_auth_authenticated", onAuthenticated)
+    return () => {
+      window.removeEventListener("thalos_auth_authenticated", onAuthenticated)
+    }
   }, [])
 
   const content = typeof brief === "string" ? brief : brief?.content
