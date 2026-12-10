@@ -433,6 +433,18 @@ export async function getAvailableProviders(): Promise<ProviderCapability[]> {
   return providers;
 }
 
+function injectRuntimeIdentity(messages: LLMMessage[], provider: string, model: string): LLMMessage[] {
+  const note = `\n\n[Runtime Model Identity: provider=${provider}, model=${model}. If asked which AI model or provider is responding, state this exact provider (${provider}) and model ID (${model}). Never claim to be GPT-4, GPT-4-turbo, ChatGPT, or any model that did not generate this response.]`;
+  let injected = false;
+  return messages.map((m) => {
+    if (!injected && m.role === 'system') {
+      injected = true;
+      return { ...m, content: `${m.content}${note}` };
+    }
+    return m;
+  });
+}
+
 /** Call Groq — fast tier, native tool calling */
 async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LLMResponse> {
   const key = await getProviderKey('groq');
@@ -442,34 +454,34 @@ async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LL
   const modelCfg = await getProviderModelConfig('groq');
   const model = options.model ?? (options.capability === 'fast' ? modelCfg.fast : modelCfg.quality);
 
-  // Format messages for Groq
-  const formattedMessages: Groq.Chat.ChatCompletionMessageParam[] = messages.map(m => {
-    if (m.role === 'tool') {
+  const formatForGroq = (msgs: LLMMessage[]): Groq.Chat.ChatCompletionMessageParam[] =>
+    msgs.map(m => {
+      if (m.role === 'tool') {
+        return {
+          role: 'tool',
+          tool_call_id: m.tool_call_id || 'unknown_call',
+          content: m.content,
+        } as Groq.Chat.ChatCompletionToolMessageParam;
+      }
+      if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length > 0) {
+        return {
+          role: 'assistant',
+          content: m.content || null,
+          tool_calls: m.tool_calls.map(tc => ({
+            id: tc.id,
+            type: 'function',
+            function: {
+              name: tc.function.name,
+              arguments: tc.function.arguments,
+            },
+          })),
+        } as Groq.Chat.ChatCompletionAssistantMessageParam;
+      }
       return {
-        role: 'tool',
-        tool_call_id: m.tool_call_id || 'unknown_call',
+        role: m.role as 'system' | 'user' | 'assistant',
         content: m.content,
-      } as Groq.Chat.ChatCompletionToolMessageParam;
-    }
-    if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length > 0) {
-      return {
-        role: 'assistant',
-        content: m.content || null,
-        tool_calls: m.tool_calls.map(tc => ({
-          id: tc.id,
-          type: 'function',
-          function: {
-            name: tc.function.name,
-            arguments: tc.function.arguments,
-          },
-        })),
-      } as Groq.Chat.ChatCompletionAssistantMessageParam;
-    }
-    return {
-      role: m.role as 'system' | 'user' | 'assistant',
-      content: m.content,
-    };
-  });
+      };
+    });
 
   const tools = options.tools && options.tools.length > 0
     ? (options.tools as Groq.Chat.ChatCompletionTool[])
@@ -480,7 +492,7 @@ async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LL
   try {
     response = await groq.chat.completions.create({
       model: activeModel,
-      messages: formattedMessages,
+      messages: formatForGroq(injectRuntimeIdentity(messages, 'groq', activeModel)),
       tools,
       tool_choice: tools ? (options.tool_choice ?? 'auto') : undefined,
       max_tokens: options.max_tokens ?? 2048,
@@ -491,7 +503,7 @@ async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LL
       activeModel = modelCfg.fallback;
       response = await groq.chat.completions.create({
         model: activeModel,
-        messages: formattedMessages,
+        messages: formatForGroq(injectRuntimeIdentity(messages, 'groq', activeModel)),
         tools,
         tool_choice: tools ? (options.tool_choice ?? 'auto') : undefined,
         max_tokens: options.max_tokens ?? 2048,
@@ -502,6 +514,7 @@ async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LL
     }
   }
 
+  const resolvedModel = (response as { model?: string }).model || activeModel;
   const choice = response.choices[0];
   const toolCalls: LLMToolCall[] | undefined = choice.message.tool_calls?.map(tc => ({
     id: tc.id,
@@ -514,7 +527,7 @@ async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LL
 
   return {
     content: choice.message.content ?? '',
-    model: activeModel,
+    model: resolvedModel,
     provider: 'groq',
     tokens_used: response.usage?.total_tokens ?? 0,
     tool_calls: toolCalls && toolCalls.length > 0 ? toolCalls : undefined,
@@ -530,8 +543,9 @@ async function callGemini(messages: LLMMessage[], options: LLMOptions): Promise<
   const model = options.model ?? (options.capability === 'fast' ? modelCfg.fast : modelCfg.quality);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
+  const identMessages = injectRuntimeIdentity(messages, 'gemini', model);
   // Format contents for Gemini
-  const contents = messages
+  const contents = identMessages
     .filter(m => m.role !== 'system')
     .map(m => {
       if (m.role === 'tool') {
@@ -546,7 +560,7 @@ async function callGemini(messages: LLMMessage[], options: LLMOptions): Promise<
       };
     });
 
-  const systemMsg = messages.find(m => m.role === 'system');
+  const systemMsg = identMessages.find(m => m.role === 'system');
 
   // Map tools to Gemini functionDeclarations if provided
   let geminiTools: Array<{ functionDeclarations: Array<Record<string, unknown>> }> | undefined;
@@ -690,7 +704,7 @@ async function callOpenAI(messages: LLMMessage[], options: LLMOptions): Promise<
   const modelCfg = await getProviderModelConfig('openai');
   const model = options.model ?? (options.capability === 'fast' ? modelCfg.fast : modelCfg.quality);
 
-  const formattedMessages = messages.map(m => {
+  const formattedMessages = injectRuntimeIdentity(messages, 'openai', model).map(m => {
     if (m.role === 'tool') {
       return { role: 'tool', tool_call_id: m.tool_call_id || 'unknown_call', content: m.content };
     }
@@ -743,7 +757,7 @@ async function callOpenAI(messages: LLMMessage[], options: LLMOptions): Promise<
 
     return {
       content: choice?.message?.content ?? '',
-      model,
+      model: (data.model as string | undefined) || model,
       provider: 'openai',
       tokens_used: data.usage?.total_tokens ?? 0,
       tool_calls: toolCalls && toolCalls.length > 0 ? toolCalls : undefined,

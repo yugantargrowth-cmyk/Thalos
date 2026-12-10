@@ -662,9 +662,16 @@ function Companion({
       const preferredModel = rawPreferredModel && rawPreferredModel !== "auto" ? rawPreferredModel : null
       const preferredProvider = preferredModel && typeof window !== "undefined" ? window.localStorage?.getItem("thalos_preferred_provider") : null
 
+      const istSessionDate = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date())
+
       const respData = await chatWithThalos({
         message: contextualMessage,
-        session_date: new Date().toISOString().split("T")[0],
+        session_date: istSessionDate,
         ...(preferredModel && preferredModel !== "auto" ? { model: preferredModel } : {}),
         ...(preferredProvider && preferredProvider !== "auto" ? { provider: preferredProvider } : {}),
       })

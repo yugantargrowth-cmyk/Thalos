@@ -94,6 +94,7 @@ You are the ONLY agent that talks to Shlok. Understand his intent, make a plan, 
 6. When you do not know something, say so and offer to look it up.
 7. When you need a decision, ask one clear question at a time.
 8. draft_* tools create drafts in the approval queue — always tell Shlok what was queued.
+9. Only state business figures present in Live Business Context or tool results. If a metric is 0 or unrecorded, state that explicitly — never invent, extrapolate, or assume unrecorded numbers.
 
 ## Response style
 - Direct, short, confident (3S: Simple, Short, Smooth)
@@ -141,32 +142,84 @@ export function selectAgent(intent: string): string {
   return mapping[intent] ?? 'thalos';
 }
 
-/** Build a live business context snapshot */
+/** Build a live business context snapshot strictly from persisted database records */
 export async function buildBusinessContext(): Promise<string> {
   const supabase = getSupabase();
   const todayIst = getIstDate();
   try {
-    const [leads, clients, pendingApprovals, dueFollowUps, targetPerf] = await Promise.all([
-      supabase.from('leads').select('stage').neq('stage', 'won').neq('stage', 'lost').neq('stage', 'unqualified'),
-      supabase.from('clients').select('business_name, status, monthly_value').eq('status', 'active'),
+    const [
+      leads,
+      clients,
+      proposals,
+      invoices,
+      payments,
+      tasks,
+      pendingApprovals,
+      dueFollowUps,
+      documents,
+      targetPerf,
+    ] = await Promise.all([
+      supabase.from('leads').select('stage, estimated_value').neq('stage', 'unqualified'),
+      supabase.from('clients').select('business_name, status, monthly_value, billing_type').eq('status', 'active'),
+      supabase.from('proposals').select('status, total'),
+      supabase.from('invoices').select('status, total, balance_due').neq('status', 'void').neq('status', 'cancelled'),
+      supabase.from('payments').select('amount'),
+      supabase.from('tasks').select('status').in('status', ['todo', 'in_progress', 'blocked']),
       supabase.from('approval_queue').select('action').eq('status', 'pending'),
       supabase.from('follow_ups').select('id, status, due_date').in('status', ['pending', 'overdue']).lte('due_date', todayIst),
+      supabase.from('documents').select('id').eq('status', 'indexed'),
       getTargetPerformance().catch(() => null),
     ]);
 
+    const allLeads = leads.data ?? [];
     const stageCounts: Record<string, number> = {};
-    for (const l of leads.data ?? []) stageCounts[l.stage] = (stageCounts[l.stage] ?? 0) + 1;
-    const mrr = (clients.data ?? []).reduce((s, c) => s + parseFloat(String(c.monthly_value ?? 0)), 0);
+    let pipelineValue = 0;
+    for (const l of allLeads as Array<Record<string, unknown>>) {
+      const st = String(l.stage ?? 'unknown');
+      stageCounts[st] = (stageCounts[st] ?? 0) + 1;
+      if (st !== 'won' && st !== 'lost' && l.estimated_value) {
+        pipelineValue += Number(l.estimated_value) || 0;
+      }
+    }
+
+    const activeClients = clients.data ?? [];
+    let retainerMrr = 0;
+    let oneTimeRev = 0;
+    for (const c of activeClients as Array<Record<string, unknown>>) {
+      const val = parseFloat(String(c.monthly_value ?? 0)) || 0;
+      if (c.billing_type === 'one_time') oneTimeRev += val;
+      else retainerMrr += val;
+    }
+
+    const allProposals = proposals.data ?? [];
+    const proposalCounts: Record<string, number> = {};
+    for (const p of allProposals as Array<Record<string, unknown>>) {
+      const st = String(p.status ?? 'draft');
+      proposalCounts[st] = (proposalCounts[st] ?? 0) + 1;
+    }
+
+    const allInvoices = invoices.data ?? [];
+    const totalInvoiced = allInvoices.reduce((s, i) => s + (Number((i as Record<string, unknown>).total) || 0), 0);
+    const totalOutstanding = allInvoices
+      .filter((i) => ['sent', 'partially_paid', 'overdue'].includes(String((i as Record<string, unknown>).status)))
+      .reduce((s, i) => s + (Number((i as Record<string, unknown>).balance_due) || 0), 0);
+    const totalCollected = (payments.data ?? []).reduce((s, p) => s + (Number((p as Record<string, unknown>).amount) || 0), 0);
+
+    const openTasks = tasks.data ?? [];
+    const inProgressTasks = openTasks.filter((t) => (t as Record<string, unknown>).status === 'in_progress').length;
+
     const dueRows = dueFollowUps.data ?? [];
     const overdueCount = dueRows.filter((f) => f.status === 'overdue' || (typeof f.due_date === 'string' && f.due_date < todayIst)).length;
     const todayDueCount = dueRows.filter((f) => f.due_date === todayIst).length;
 
     const lines = [
       `Today (IST): ${todayIst}`,
-      `Active pipeline: ${JSON.stringify(stageCounts)}`,
-      `Active clients: ${(clients.data ?? []).length} | MRR: ₹${mrr.toLocaleString('en-IN')}`,
-      `Pending approvals: ${(pendingApprovals.data ?? []).length}`,
-      `Overdue follow-ups: ${overdueCount} | Due today: ${todayDueCount}`,
+      `Leads: ${allLeads.length} total | Stages: ${JSON.stringify(stageCounts)} | Open pipeline est. value: ₹${Math.round(pipelineValue).toLocaleString('en-IN')}`,
+      `Proposals: ${allProposals.length} total${allProposals.length > 0 ? ` | Stages: ${JSON.stringify(proposalCounts)}` : ''}`,
+      `Active clients: ${activeClients.length} | Retainer MRR: ₹${Math.round(retainerMrr).toLocaleString('en-IN')} | One-time: ₹${Math.round(oneTimeRev).toLocaleString('en-IN')}`,
+      `Invoices: ${allInvoices.length} total | Invoiced: ₹${Math.round(totalInvoiced).toLocaleString('en-IN')} | Collected: ₹${Math.round(totalCollected).toLocaleString('en-IN')} | Outstanding: ₹${Math.round(totalOutstanding).toLocaleString('en-IN')}`,
+      `Open tasks: ${openTasks.length} (${inProgressTasks} in progress) | Pending approvals: ${(pendingApprovals.data ?? []).length}`,
+      `Overdue follow-ups: ${overdueCount} | Due today: ${todayDueCount} | Indexed RAG docs: ${(documents.data ?? []).length}`,
     ];
     if (targetPerf && (targetPerf.targets.revenue_target > 0 || targetPerf.targets.leads_target > 0 || targetPerf.targets.proposals_target > 0)) {
       lines.push(
