@@ -10,6 +10,7 @@
 import { getSupabase } from '../lib/supabase.js';
 import { audit } from '../lib/audit.js';
 import { normalisePhone, VALID_LEAD_PRIORITIES, VALID_LEAD_STAGES } from './crmService.js';
+import { parseWorkbookToMatrix } from '../lib/safeSpreadsheet.js';
 
 export type DuplicatePolicy = 'skip' | 'update_existing' | 'create_anyway';
 
@@ -19,7 +20,7 @@ export interface ParsedRowInput {
   mapped: {
     name: string;
     contact_name?: string;
-    phone: string;
+    phone: string | null;
     whatsapp_number?: string;
     email?: string;
     website?: string;
@@ -205,7 +206,7 @@ export function identifyColumnField(header: string): string {
 
 export function computeLeadTriage(lead: {
   name: string;
-  phone: string;
+  phone?: string | null;
   whatsapp_number?: string;
   website?: string;
   location?: string;
@@ -269,17 +270,10 @@ export async function parseSpreadsheetToMatrix(input: {
     if (!input.buffer) {
       throw new Error('Excel import requires binary file buffer');
     }
-    const xlsx = await import('xlsx');
-    const workbook = xlsx.read(input.buffer, { type: 'buffer' });
-    const firstSheetName = workbook.SheetNames[0];
-    if (!firstSheetName) {
+    const rows = await parseWorkbookToMatrix(input.buffer);
+    if (rows.length === 0) {
       throw new Error('Excel workbook has no sheets');
     }
-    const sheet = workbook.Sheets[firstSheetName];
-    const matrix = xlsx.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
-    const rows = matrix
-      .map((r) => (Array.isArray(r) ? r.map((cell) => String(cell ?? '').trim()) : []))
-      .filter((r) => r.some((cell) => cell.length > 0));
     return {
       fileFormat: lowerName.endsWith('.xls') && !lowerName.endsWith('.xlsx') ? 'xls' : 'xlsx',
       rows,
@@ -370,18 +364,23 @@ function validateAndMapRows(
     const name = sanitizeSpreadsheetText(fields.name || '');
     const rawPhone = (fields.phone || fields.whatsapp_number || '').trim();
     const phoneDigits = rawPhone.replace(/\D/g, '');
-    const normalizedPhone = phoneDigits.length >= 7 ? normalisePhone(rawPhone) : '';
+    const normalizedPhone = phoneDigits.length >= 7 && phoneDigits.length <= 15 ? normalisePhone(rawPhone) : '';
 
     if (!name || name.length < 2) {
       errors.push('Missing or too-short business name (min 2 chars)');
     }
-    if (!normalizedPhone || phoneDigits.length < 7 || phoneDigits.length > 15) {
-      errors.push('Missing or invalid phone number (7-15 digits required)');
+    if (rawPhone && (phoneDigits.length < 7 || phoneDigits.length > 15)) {
+      errors.push('Invalid phone number (7-15 digits required)');
     }
 
     const email = (fields.email || '').trim().toLowerCase();
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       errors.push(`Invalid email format: ${email}`);
+    }
+
+    const website = normalizeUrl(fields.website || '');
+    if (!normalizedPhone && !email && !website) {
+      errors.push('At least one usable contact channel (phone, email, or website) is required');
     }
 
     const stage = (fields.stage || 'new').trim().toLowerCase().replace(/\s+/g, '_');
@@ -405,10 +404,10 @@ function validateAndMapRows(
     const mapped = {
       name,
       contact_name: sanitizeSpreadsheetText(fields.contact_name || '') || undefined,
-      phone: normalizedPhone,
+      phone: normalizedPhone || null,
       whatsapp_number: whatsappNumber,
       email: email || undefined,
-      website: normalizeUrl(fields.website || ''),
+      website,
       industry: sanitizeSpreadsheetText(fields.industry || '') || undefined,
       location: sanitizeSpreadsheetText(fields.location || '') || undefined,
       source: sanitizeSpreadsheetText(fields.source || '') || 'import',
@@ -634,7 +633,7 @@ export class LeadImportService {
             duplicates.push({
               row_number: row.row_number,
               name: row.mapped.name,
-              phone: row.mapped.phone,
+              phone: row.mapped.phone ?? '',
               reason: 'Unique phone constraint conflict in CRM',
             });
           } else {

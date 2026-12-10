@@ -13,12 +13,12 @@ export const environments: { name: Environment; description: string }[] = [
 ]
 
 export const workspaces: Record<Environment, string[]> = {
-  "My Day": ["Overview", "My priorities", "Approvals", "Active operations"],
-  Revenue: ["Overview", "Lead discovery", "Lead CRM", "Lead details", "Outreach studio", "Communication centre", "Sales pipeline", "Proposals & invoices", "Finance", "Revenue intelligence"],
-  "Digital World": ["Overview", "Clients", "Client details", "Projects", "Project details", "Tasks", "Services", "Assets", "Support"],
-  "AI Team": ["Agent overview", "Agent profiles", "Instructions", "Personality", "Models", "Tools", "Knowledge", "Permissions", "Workflows", "Testing", "Custom agent creation"],
-  Knowledge: ["Collections", "Documents", "Search", "Sources", "Document details"],
-  "Execution & Settings": ["Operations", "Workflow studio", "Approvals", "History", "System health", "Integrations", "Security", "Configuration"],
+  "My Day": ["Overview", "My priorities", "Approvals"],
+  Revenue: ["Overview", "Lead CRM", "Lead details", "Outreach studio", "Communication centre", "Sales pipeline", "Proposals & invoices"],
+  "Digital World": ["Overview", "Clients", "Client details", "Projects", "Project details", "Tasks"],
+  "AI Team": ["Agent profiles", "Models", "Tools", "Knowledge"],
+  Knowledge: ["Documents", "Search"],
+  "Execution & Settings": ["Integrations", "System health", "Operations", "Approvals"],
 }
 
 export type Agent = { id: string; name: string; role: string; status: string; initials: string }
@@ -362,7 +362,8 @@ export function loadSavedState(): DemoState {
       }
     }
     const mode = g.localStorage.getItem(THALOS_MODE_STORAGE_KEY);
-    return mode === "demo" ? normalizeLoadedState(initialDemoState) : EMPTY_LIVE_STATE;
+    const isProd = typeof process !== "undefined" && process.env?.NODE_ENV === "production";
+    return !isProd && mode === "demo" ? normalizeLoadedState(initialDemoState) : EMPTY_LIVE_STATE;
   } catch {
     return EMPTY_LIVE_STATE;
   }
@@ -401,6 +402,10 @@ export function resetToCleanState(): DemoState {
 
 export function resetToDemoState(): DemoState {
   const g = globalThis as Record<string, any>;
+  const isProd = typeof process !== "undefined" && process.env?.NODE_ENV === "production";
+  if (isProd) {
+    return resetToCleanState();
+  }
   if (g.window && g.localStorage) {
     g.localStorage.setItem(THALOS_MODE_STORAGE_KEY, "demo");
     g.localStorage.setItem(THALOS_STATE_STORAGE_KEY, JSON.stringify(initialDemoState));

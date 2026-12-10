@@ -92,7 +92,7 @@ export function verifyAppliedChecksums(plan, appliedRows) {
   const mismatches = [];
   for (const item of plan) {
     const applied = appliedByVersion.get(item.version);
-    if (applied && applied.checksum && applied.checksum !== item.checksum) {
+    if (applied && applied.checksum && !applied.checksum.startsWith('manual_') && applied.checksum !== item.checksum) {
       mismatches.push({
         version: item.version,
         file: item.file,
@@ -119,6 +119,9 @@ export async function getCanonicalDeploymentPlan() {
     join(NEW_MIGRATIONS_DIR, '011_storage_and_worker_schedule.sql'),
     join(MIGRATIONS_DIR, '006_vector_index.sql'),
     join(NEW_MIGRATIONS_DIR, '012_restore_v1_archive_data.sql'),
+    join(NEW_MIGRATIONS_DIR, '013_invoice_seq_and_tool_approval_alignment.sql'),
+    join(NEW_MIGRATIONS_DIR, '015_lead_contact_channels_and_schema_integrity.sql'),
+    join(NEW_MIGRATIONS_DIR, '016_bi_targets_and_revenue_types.sql'),
   ].filter(p => existsSync(p));
 
   const plan = ordered.map(path => {

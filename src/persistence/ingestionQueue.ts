@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { getSupabase } from '../lib/supabase.js';
 import { generateEmbedding } from '../intelligence/llmClient.js';
 import { logger } from '../lib/logger.js';
+import { extractWorkbookText } from '../lib/safeSpreadsheet.js';
 import { documentRepository } from './repositories/documentRepository.js';
 
 export interface IngestionJob {
@@ -205,11 +206,7 @@ export async function extractText(buffer: Buffer, mimeType: string, _filename: s
   }
 
   if (mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
-    const xlsx = await import('xlsx');
-    const wb = xlsx.read(buffer);
-    return wb.SheetNames
-      .map(name => xlsx.utils.sheet_to_csv(wb.Sheets[name]))
-      .join('\n---\n');
+    return extractWorkbookText(buffer);
   }
 
   throw new Error(`Unsupported MIME type: ${mimeType}`);

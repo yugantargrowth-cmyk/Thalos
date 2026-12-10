@@ -3,7 +3,7 @@ import { body, validationResult } from 'express-validator';
 import bcrypt from 'bcrypt';
 import { issueToken, requireAuth } from '../middleware/auth.js';
 import { authLimiter } from '../middleware/rateLimit.js';
-import { config, DEFAULT_DEV_PIN_HASH } from '../../lib/config.js';
+import { config } from '../../lib/config.js';
 import { audit } from '../../lib/audit.js';
 
 // bcrypt is not in package.json yet — using node's crypto for PIN comparison
@@ -103,7 +103,6 @@ router.get('/status', (_req: Request, res: Response): void => {
   res.json({
     configured: pinConfigured,
     requiresAuth: true,
-    usingDefaultPin: config.auth.ownerPinHash === DEFAULT_DEV_PIN_HASH,
     tokenExpirySeconds: config.auth.tokenExpirySeconds,
   });
 });

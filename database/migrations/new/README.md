@@ -53,6 +53,10 @@ Run these files in exact order after Step 1:
    - Do **not** run `CREATE INDEX CONCURRENTLY ... ivfflat` until `document_chunks.embedding` has fixed dimensions (e.g., `vector(768)`) and >=100 chunks exist.
 4. **Optional v1 Archive Restore (if `*_v1_archive` tables were created in Step 0):**
    - Run **`database/migrations/new/012_restore_v1_archive_data.sql`** to copy any archived v1 `leads` and `clients` rows into the canonical v2 tables cleanly.
+5. **`database/migrations/new/013_invoice_seq_and_tool_approval_alignment.sql`**
+   - Sequence-backed `next_invoice_number()` and `build_invoice` `requires_approval = TRUE`.
+6. **`database/migrations/new/015_lead_contact_channels_and_schema_integrity.sql`**
+   - Allows email-only and website-only leads (`leads.phone` nullable) while enforcing `leads_contact_channel_required`, plus `lower(email)` and `lower(website)` indexes.
 
 ---
 

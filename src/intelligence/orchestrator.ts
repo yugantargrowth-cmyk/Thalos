@@ -23,6 +23,8 @@ import { loadToolSpecs } from './toolRegistry.js';
 import { assembleContext } from './contextAssembler.js';
 import { agentService, CANONICAL_AGENTS } from './agentService.js';
 import { memoryService } from '../persistence/memoryService.js';
+import { getTargetPerformance } from '../business/targetsService.js';
+import { getIstDate } from '../lib/timezone.js';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface OrchestrateInput {
@@ -142,25 +144,36 @@ export function selectAgent(intent: string): string {
 /** Build a live business context snapshot */
 export async function buildBusinessContext(): Promise<string> {
   const supabase = getSupabase();
+  const todayIst = getIstDate();
   try {
-    const [leads, clients, pendingApprovals, overdueFollowUps] = await Promise.all([
+    const [leads, clients, pendingApprovals, dueFollowUps, targetPerf] = await Promise.all([
       supabase.from('leads').select('stage').neq('stage', 'won').neq('stage', 'lost').neq('stage', 'unqualified'),
       supabase.from('clients').select('business_name, status, monthly_value').eq('status', 'active'),
       supabase.from('approval_queue').select('action').eq('status', 'pending'),
-      supabase.from('follow_ups').select('id').eq('status', 'pending').lte('due_date', new Date().toISOString().split('T')[0]),
+      supabase.from('follow_ups').select('id, status, due_date').in('status', ['pending', 'overdue']).lte('due_date', todayIst),
+      getTargetPerformance().catch(() => null),
     ]);
 
     const stageCounts: Record<string, number> = {};
     for (const l of leads.data ?? []) stageCounts[l.stage] = (stageCounts[l.stage] ?? 0) + 1;
     const mrr = (clients.data ?? []).reduce((s, c) => s + parseFloat(String(c.monthly_value ?? 0)), 0);
+    const dueRows = dueFollowUps.data ?? [];
+    const overdueCount = dueRows.filter((f) => f.status === 'overdue' || (typeof f.due_date === 'string' && f.due_date < todayIst)).length;
+    const todayDueCount = dueRows.filter((f) => f.due_date === todayIst).length;
 
-    return [
-      `Today: ${new Date().toISOString().split('T')[0]}`,
+    const lines = [
+      `Today (IST): ${todayIst}`,
       `Active pipeline: ${JSON.stringify(stageCounts)}`,
       `Active clients: ${(clients.data ?? []).length} | MRR: ₹${mrr.toLocaleString('en-IN')}`,
       `Pending approvals: ${(pendingApprovals.data ?? []).length}`,
-      `Overdue follow-ups: ${(overdueFollowUps.data ?? []).length}`,
-    ].join('\n');
+      `Overdue follow-ups: ${overdueCount} | Due today: ${todayDueCount}`,
+    ];
+    if (targetPerf && (targetPerf.targets.revenue_target > 0 || targetPerf.targets.leads_target > 0 || targetPerf.targets.proposals_target > 0)) {
+      lines.push(
+        `Monthly targets (${targetPerf.month}): Revenue ₹${targetPerf.actuals.revenue_collected}/₹${targetPerf.targets.revenue_target}, Leads ${targetPerf.actuals.leads_created}/${targetPerf.targets.leads_target}, Proposals ${targetPerf.actuals.proposals_created}/${targetPerf.targets.proposals_target}`
+      );
+    }
+    return lines.join('\n');
   } catch {
     return 'Business context unavailable';
   }

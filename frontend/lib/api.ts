@@ -584,14 +584,20 @@ export async function searchBackendKnowledge(query: string, matchCount = 5): Pro
   })
 }
 
+export async function deleteBackendDocument(documentId: string): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch(`/api/knowledge/documents/${encodeURIComponent(documentId)}`, {
+    method: "DELETE",
+  })
+}
+
 // ── Integrations ──────────────────────────────────────────────────────────
 
 export async function fetchIntegrationsStatus(live = false): Promise<any> {
   return apiFetch(`/api/integrations/status${live ? "?live=true" : ""}`)
 }
 
-export async function fetchModelsCatalogue(): Promise<any> {
-  return apiFetch("/api/integrations/models")
+export async function fetchModelsCatalogue(live = false): Promise<any> {
+  return apiFetch(`/api/integrations/models${live ? "?live=true" : ""}`)
 }
 
 export interface IntegrationTestApiResult {

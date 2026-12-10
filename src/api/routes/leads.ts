@@ -13,6 +13,7 @@ import {
   VALID_LEAD_PRIORITIES,
 } from '../../business/crmService.js';
 import { reportingService } from '../../business/reportingService.js';
+import { getIstDate } from '../../lib/timezone.js';
 import { computeLeadTriage, leadImportService, type DuplicatePolicy } from '../../business/leadImportService.js';
 import { execute as websiteAuditExecute } from '../../execution/tools/websiteAudit.js';
 
@@ -182,7 +183,7 @@ router.get('/export', async (req: Request, res: Response): Promise<void> => {
   ];
 
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="thalos-leads-${new Date().toISOString().split('T')[0]}.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="thalos-leads-${getIstDate()}.csv"`);
   res.send(csvRows.join('\n'));
 });
 
@@ -313,7 +314,7 @@ router.get(
 router.post(
   '/',
   body('name').isString().trim().isLength({ min: 2, max: 200 }),
-  body('phone').isString().trim().matches(/^\+?[0-9\s()-]{7,20}$/),
+  body('phone').optional({ values: 'falsy' }).isString().trim().matches(/^\+?[0-9\s()-]{7,20}$/),
   body('whatsapp_number').optional({ nullable: true }).isString().trim(),
   body('contact_name').optional({ nullable: true }).isString().trim(),
   body('source').optional().isString(),
@@ -332,22 +333,64 @@ router.post(
       return;
     }
 
-    const supabase = getSupabase();
+    const rawPhone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+    const rawEmail = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const rawWebsite = typeof req.body.website === 'string' ? req.body.website.trim() : '';
 
-    // Deduplication by phone
-    const normalised = normalisePhone(req.body.phone);
-    const { data: existing } = await supabase
-      .from('leads')
-      .select('id, name, stage')
-      .eq('phone', normalised)
-      .maybeSingle();
-
-    if (existing) {
-      res.status(409).json({
-        error: 'Duplicate phone number',
-        existing_lead: { id: existing.id, name: existing.name, stage: existing.stage },
+    if (!rawPhone && !rawEmail && !rawWebsite) {
+      res.status(400).json({
+        error: 'Validation failed',
+        details: [{ msg: 'At least one contact channel (phone, email, or website) is required' }],
       });
       return;
+    }
+
+    const supabase = getSupabase();
+    const normalised = rawPhone ? normalisePhone(rawPhone) : null;
+
+    // Deduplication by phone, email, or website
+    if (normalised) {
+      const { data: existing } = await supabase
+        .from('leads')
+        .select('id, name, stage')
+        .eq('phone', normalised)
+        .maybeSingle();
+
+      if (existing) {
+        res.status(409).json({
+          error: 'Duplicate phone number',
+          existing_lead: { id: existing.id, name: existing.name, stage: existing.stage },
+        });
+        return;
+      }
+    } else if (rawEmail) {
+      const { data: existingEmail } = await supabase
+        .from('leads')
+        .select('id, name, stage')
+        .ilike('email', rawEmail)
+        .maybeSingle();
+
+      if (existingEmail) {
+        res.status(409).json({
+          error: 'Duplicate email address',
+          existing_lead: { id: existingEmail.id, name: existingEmail.name, stage: existingEmail.stage },
+        });
+        return;
+      }
+    } else if (rawWebsite) {
+      const { data: existingWeb } = await supabase
+        .from('leads')
+        .select('id, name, stage')
+        .ilike('website', rawWebsite)
+        .maybeSingle();
+
+      if (existingWeb) {
+        res.status(409).json({
+          error: 'Duplicate website',
+          existing_lead: { id: existingWeb.id, name: existingWeb.name, stage: existingWeb.stage },
+        });
+        return;
+      }
     }
 
     try {
@@ -356,13 +399,13 @@ router.post(
         contact_name: req.body.contact_name ?? null,
         phone: normalised,
         whatsapp_number: req.body.whatsapp_number ?? undefined,
-        email: req.body.email ?? null,
+        email: rawEmail || null,
         source: req.body.source ?? 'manual',
         stage: req.body.stage ?? 'new',
         priority: req.body.priority ?? 'medium',
         industry: req.body.industry ?? null,
         location: req.body.location ?? null,
-        website: req.body.website ?? null,
+        website: rawWebsite || null,
         notes: req.body.notes ?? null,
         tags: req.body.tags,
         estimated_value: req.body.estimated_value ?? null,
@@ -398,6 +441,7 @@ router.patch(
   body('assigned_agent').optional({ nullable: true }).isString(),
   body('score').optional().isInt({ min: 0, max: 100 }),
   body('estimated_value').optional({ nullable: true }).isNumeric(),
+  body('lost_reason').optional({ nullable: true }).isString().trim(),
   body('verified_claims').optional().isObject(),
   body('research_status').optional().isIn(['pending', 'in_progress', 'completed', 'failed']),
   body('tags').optional().isArray(),
@@ -413,7 +457,7 @@ router.patch(
       'name', 'contact_name', 'phone', 'whatsapp_number', 'email', 'website',
       'industry', 'location', 'stage', 'priority', 'notes', 'next_action',
       'follow_up_date', 'assigned_agent', 'score', 'score_reasons', 'tier',
-      'triage_reasons', 'estimated_value', 'verified_claims', 'research_status', 'tags',
+      'triage_reasons', 'estimated_value', 'lost_reason', 'verified_claims', 'research_status', 'tags',
     ];
     const updates: Record<string, unknown> = {};
     for (const f of allowedFields) {

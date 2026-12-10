@@ -4,7 +4,9 @@ import { v4 as uuidv4 } from 'uuid';
 import { getSupabase } from '../../lib/supabase.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { thalosOrchestrate, ActionStatus } from '../../intelligence/orchestrator.js';
-import { generateDailyBrief } from '../../intelligence/brief.js';
+import { classifyLlmError } from '../../intelligence/llmClient.js';
+import { generateDailyBrief, generatePeriodReview } from '../../intelligence/brief.js';
+import { getIstDate } from '../../lib/timezone.js';
 
 const router = Router();
 
@@ -38,7 +40,7 @@ router.post(
     }
 
     const { message, model, provider } = req.body as { message: string; session_date?: string; model?: string; provider?: string };
-    const sessionDate = req.body.session_date ?? new Date().toISOString().split('T')[0];
+    const sessionDate = req.body.session_date ?? getIstDate();
     const supabase = getSupabase();
 
     let conversationId = uuidv4();
@@ -105,14 +107,21 @@ router.post(
     } catch (err) {
       const errStr = String(err);
       if (errStr.includes('All LLM providers failed') || errStr.includes('not configured')) {
+        const classified = classifyLlmError(err);
         result = {
-          response: `I received your outcome request: "${message}".\n\nNo live LLM provider API key is configured yet. Please open **Execution & Settings → Integrations** to enter your Groq or Gemini API key.\n\nOnce entered, THALOS will execute real-time reasoning and tool dispatching using your selected model.`,
-          intent: 'configuration_needed',
+          response:
+            classified.category === 'configuration_needed'
+              ? `I received your outcome request: "${message}".\n\n${classified.message}`
+              : classified.message,
+          intent: classified.category,
           action_status: 'none',
           actions_taken: [],
           pending_approvals: [],
           tokens_used: 0,
-          model_used: model ? `${provider || 'custom'}/${model}` : 'local/unconfigured',
+          model_used:
+            classified.category === 'configuration_needed'
+              ? (model ? `${provider || 'custom'}/${model}` : 'local/unconfigured')
+              : `provider/${classified.category}`,
         };
       } else {
         throw err;
@@ -186,7 +195,7 @@ router.post(
  * Returns today's daily brief — regenerates if cached entry was offline/fallback ('none').
  */
 router.get('/brief', async (req: Request, res: Response): Promise<void> => {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getIstDate();
   const forceRefresh = req.query.refresh === 'true';
   const supabase = getSupabase();
 
@@ -223,6 +232,16 @@ router.get('/brief', async (req: Request, res: Response): Promise<void> => {
   }
 
   res.json({ brief: generatedPayload });
+});
+
+/**
+ * GET /api/intelligence/review?period=daily|weekly
+ * Returns evidence-backed daily or weekly review separating completed work from recommendations.
+ */
+router.get('/review', async (req: Request, res: Response): Promise<void> => {
+  const period = req.query.period === 'weekly' ? 'weekly' : 'daily';
+  const review = await generatePeriodReview(period, getIstDate());
+  res.json({ review });
 });
 
 /**

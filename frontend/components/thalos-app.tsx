@@ -658,8 +658,9 @@ function Companion({
 
       const contextualMessage = `[Screen Context: ${contextSummary.activeScreen} | Leads: ${contextSummary.totalLeads} | Approvals: ${contextSummary.pendingApprovals} | Tasks: ${contextSummary.openTasks}]\nUser query: ${trimmed}`
 
-      const preferredModel = typeof window !== "undefined" ? window.localStorage?.getItem("thalos_preferred_model") : null
-      const preferredProvider = typeof window !== "undefined" ? window.localStorage?.getItem("thalos_preferred_provider") : null
+      const rawPreferredModel = typeof window !== "undefined" ? window.localStorage?.getItem("thalos_preferred_model") : null
+      const preferredModel = rawPreferredModel && rawPreferredModel !== "auto" ? rawPreferredModel : null
+      const preferredProvider = preferredModel && typeof window !== "undefined" ? window.localStorage?.getItem("thalos_preferred_provider") : null
 
       const respData = await chatWithThalos({
         message: contextualMessage,
@@ -1031,7 +1032,7 @@ export default function ThalosApp({
 
     const updates: Partial<DemoState> = {}
 
-    if (leadsRes.status === "fulfilled" && Array.isArray(leadsRes.value?.leads) && leadsRes.value.leads.length > 0) {
+    if (leadsRes.status === "fulfilled" && Array.isArray(leadsRes.value?.leads)) {
       updates.leads = leadsRes.value.leads.map((l: any) => ({
         id: l.id,
         company: l.company || l.name,
@@ -1074,7 +1075,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (attachmentsRes.status === "fulfilled" && Array.isArray(attachmentsRes.value?.attachments) && attachmentsRes.value.attachments.length > 0) {
+    if (attachmentsRes.status === "fulfilled" && Array.isArray(attachmentsRes.value?.attachments)) {
       updates.outreachAttachments = attachmentsRes.value.attachments.map((a: any) => ({
         id: a.id,
         originalFilename: a.original_filename,
@@ -1086,7 +1087,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (campaignsRes.status === "fulfilled" && Array.isArray(campaignsRes.value?.campaigns) && campaignsRes.value.campaigns.length > 0) {
+    if (campaignsRes.status === "fulfilled" && Array.isArray(campaignsRes.value?.campaigns)) {
       updates.campaigns = campaignsRes.value.campaigns.map((c: any) => ({
         id: c.id,
         name: c.name,
@@ -1103,7 +1104,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (historyRes.status === "fulfilled" && Array.isArray(historyRes.value?.history) && historyRes.value.history.length > 0) {
+    if (historyRes.status === "fulfilled" && Array.isArray(historyRes.value?.history)) {
       updates.outreachMessages = historyRes.value.history.map((m: any) => ({
         id: m.id,
         campaignId: m.campaign_id,
@@ -1133,7 +1134,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (followUpsRes.status === "fulfilled" && Array.isArray(followUpsRes.value?.follow_ups) && followUpsRes.value.follow_ups.length > 0) {
+    if (followUpsRes.status === "fulfilled" && Array.isArray(followUpsRes.value?.follow_ups)) {
       updates.followUps = followUpsRes.value.follow_ups.map((f: any) => ({
         id: f.id,
         entityType: f.entity_type,
@@ -1153,7 +1154,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (importsRes.status === "fulfilled" && Array.isArray(importsRes.value?.imports) && importsRes.value.imports.length > 0) {
+    if (importsRes.status === "fulfilled" && Array.isArray(importsRes.value?.imports)) {
       updates.leadImports = importsRes.value.imports.map((imp: any) => ({
         id: imp.id,
         filename: imp.filename,
@@ -1167,7 +1168,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (clientsRes.status === "fulfilled" && Array.isArray(clientsRes.value?.clients) && clientsRes.value.clients.length > 0) {
+    if (clientsRes.status === "fulfilled" && Array.isArray(clientsRes.value?.clients)) {
       updates.clients = clientsRes.value.clients.map((c: any) => ({
         id: c.id,
         name: c.business_name || c.name,
@@ -1178,7 +1179,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (approvalsRes.status === "fulfilled" && Array.isArray(approvalsRes.value?.approvals) && approvalsRes.value.approvals.length > 0) {
+    if (approvalsRes.status === "fulfilled" && Array.isArray(approvalsRes.value?.approvals)) {
       updates.approvals = approvalsRes.value.approvals.map((a: any) => {
         const rawAgent = String(a.agent || a.agent_id || "operator")
         const normalizedAgentId = rawAgent.startsWith("agent-") ? rawAgent : `agent-${rawAgent}`
@@ -1205,7 +1206,7 @@ export default function ThalosApp({
         ? rejectedApprovalsRes.value.approvals
         : []),
     ]
-    if (historyItems.length > 0) {
+    if (completedApprovalsRes.status === "fulfilled" || rejectedApprovalsRes.status === "fulfilled") {
       updates.approvalHistory = historyItems.map((a: any) => {
         const rawAgent = String(a.agent || a.agent_id || "operator")
         const normalizedAgentId = rawAgent.startsWith("agent-") ? rawAgent : `agent-${rawAgent}`
@@ -1224,7 +1225,7 @@ export default function ThalosApp({
       })
     }
 
-    if (invoicesRes.status === "fulfilled" && Array.isArray(invoicesRes.value?.invoices) && invoicesRes.value.invoices.length > 0) {
+    if (invoicesRes.status === "fulfilled" && Array.isArray(invoicesRes.value?.invoices)) {
       updates.invoices = invoicesRes.value.invoices.map((i: any) => ({
         id: i.id,
         number: i.invoice_number || i.id.slice(0, 8),
@@ -1236,7 +1237,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (projectsRes.status === "fulfilled" && Array.isArray(projectsRes.value?.projects) && projectsRes.value.projects.length > 0) {
+    if (projectsRes.status === "fulfilled" && Array.isArray(projectsRes.value?.projects)) {
       updates.projects = projectsRes.value.projects.map((p: any) => ({
         id: p.id,
         name: p.name,
@@ -1248,7 +1249,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (tasksRes.status === "fulfilled" && Array.isArray(tasksRes.value?.tasks) && tasksRes.value.tasks.length > 0) {
+    if (tasksRes.status === "fulfilled" && Array.isArray(tasksRes.value?.tasks)) {
       const dbToUiTaskStatus: Record<string, TaskStatus> = {
         todo: "Open",
         in_progress: "In progress",
@@ -1269,7 +1270,7 @@ export default function ThalosApp({
       }))
     }
 
-    if (documentsRes.status === "fulfilled" && Array.isArray(documentsRes.value?.documents) && documentsRes.value.documents.length > 0) {
+    if (documentsRes.status === "fulfilled" && Array.isArray(documentsRes.value?.documents)) {
       updates.documents = documentsRes.value.documents.map((d: any) => ({
         id: d.id,
         title: d.title || d.original_filename || "Knowledge Document",

@@ -74,6 +74,20 @@ export interface ModelInfo {
   capabilities?: string[];
 }
 
+export const DEFAULT_PROVIDER_MODELS: Record<
+  'groq' | 'gemini' | 'openai' | 'cloudflare',
+  { quality: string; fast: string; fallback: string }
+> = {
+  groq: { quality: 'openai/gpt-oss-120b', fast: 'openai/gpt-oss-20b', fallback: 'openai/gpt-oss-20b' },
+  gemini: { quality: 'gemini-2.5-flash', fast: 'gemini-2.5-flash', fallback: 'gemini-1.5-pro' },
+  openai: { quality: 'gpt-4o-mini', fast: 'gpt-4o-mini', fallback: 'gpt-4o' },
+  cloudflare: {
+    quality: '@cf/meta/llama-3.1-8b-instruct',
+    fast: '@cf/meta/llama-3.1-8b-instruct',
+    fallback: '@cf/meta/llama-3.1-8b-instruct',
+  },
+};
+
 export const AVAILABLE_MODELS: ModelInfo[] = [
   // Google Gemini
   { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', provider: 'gemini', recommended: true, contextWindow: '1M tokens', speed: 'Ultra Fast', capabilities: ['chat', 'tools', 'vision'] },
@@ -82,12 +96,11 @@ export const AVAILABLE_MODELS: ModelInfo[] = [
   { id: 'gemini-1.5-flash', name: 'Gemini 1.5 Flash', provider: 'gemini', contextWindow: '1M tokens', speed: 'Fast', capabilities: ['chat', 'tools'] },
   { id: 'gemini-1.5-pro', name: 'Gemini 1.5 Pro', provider: 'gemini', contextWindow: '2M tokens', speed: 'Balanced', capabilities: ['chat', 'tools'] },
 
-  // Groq
-  { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', provider: 'groq', recommended: true, contextWindow: '128K tokens', speed: 'Fast', capabilities: ['chat', 'tools'] },
-  { id: 'llama-3.1-8b-instant', name: 'Llama 3.1 8B Instant', provider: 'groq', contextWindow: '128K tokens', speed: 'Ultra Fast', capabilities: ['chat', 'tools'] },
-  { id: 'deepseek-r1-distill-llama-70b', name: 'DeepSeek R1 Distill Llama 70B', provider: 'groq', contextWindow: '128K tokens', speed: 'Deep Reasoning', capabilities: ['chat', 'reasoning'] },
-  { id: 'mixtral-8x7b-32768', name: 'Mixtral 8x7B 32k', provider: 'groq', contextWindow: '32K tokens', speed: 'Fast', capabilities: ['chat', 'tools'] },
-  { id: 'gemma2-9b-it', name: 'Gemma 2 9B IT', provider: 'groq', contextWindow: '8K tokens', speed: 'Ultra Fast', capabilities: ['chat'] },
+  // Groq (confirmed accessible catalog)
+  { id: 'openai/gpt-oss-120b', name: 'OpenAI GPT-OSS 120B (Groq)', provider: 'groq', recommended: true, contextWindow: '128K tokens', speed: 'Balanced', capabilities: ['chat', 'tools'] },
+  { id: 'openai/gpt-oss-20b', name: 'OpenAI GPT-OSS 20B (Groq)', provider: 'groq', recommended: true, contextWindow: '128K tokens', speed: 'Ultra Fast', capabilities: ['chat', 'tools'] },
+  { id: 'openai/gpt-oss-safeguard-20b', name: 'OpenAI GPT-OSS Safeguard 20B (Groq)', provider: 'groq', contextWindow: '128K tokens', speed: 'Ultra Fast', capabilities: ['chat', 'tools'] },
+  { id: 'qwen/qwen3.8-27b', name: 'Qwen 3.8 27B (Groq)', provider: 'groq', contextWindow: '128K tokens', speed: 'Fast', capabilities: ['chat', 'tools'] },
 
   // OpenAI
   { id: 'gpt-4o', name: 'GPT-4o', provider: 'openai', contextWindow: '128K tokens', speed: 'Deep Reasoning', capabilities: ['chat', 'tools', 'vision'] },
@@ -157,11 +170,218 @@ async function getProviderKey(integrationId: string): Promise<string> {
   throw new Error(`Integration '${integrationId}' is not configured in server environment or encrypted vault`);
 }
 
+/** Resolve user-selected primary/quality, fast, and fallback models for a provider (DB > settings > defaults) */
+export async function getProviderModelConfig(
+  integrationId: 'groq' | 'gemini' | 'openai' | 'cloudflare'
+): Promise<{ quality: string; fast: string; fallback: string }> {
+  const defaults = DEFAULT_PROVIDER_MODELS[integrationId];
+  const settingsEntry = (config.integrations as Record<string, { primaryModel?: string; fastModel?: string; fallbackModel?: string }>)?.[integrationId];
+
+  let dbPrimary: string | undefined;
+  let dbFallback: string | undefined;
+  let dbFast: string | undefined;
+
+  try {
+    const supabase = getSupabase();
+    const { data } = await supabase
+      .from('integrations')
+      .select('primary_model, fallback_model, metadata')
+      .eq('integration_id', integrationId)
+      .single();
+
+    if (data) {
+      if (typeof data.primary_model === 'string' && data.primary_model.trim()) {
+        dbPrimary = data.primary_model.trim();
+      }
+      if (typeof data.fallback_model === 'string' && data.fallback_model.trim()) {
+        dbFallback = data.fallback_model.trim();
+      }
+      const metaFast = (data.metadata as Record<string, unknown> | null)?.fast_model;
+      if (typeof metaFast === 'string' && metaFast.trim()) {
+        dbFast = metaFast.trim();
+      }
+    }
+  } catch {
+    // Fall back to config.integrations and defaults
+  }
+
+  const quality = dbPrimary || settingsEntry?.primaryModel?.trim() || defaults.quality;
+  const fallback = dbFallback || settingsEntry?.fallbackModel?.trim() || defaults.fallback;
+  const fast = dbFast || settingsEntry?.fastModel?.trim() || dbFallback || settingsEntry?.fallbackModel?.trim() || defaults.fast;
+
+  return { quality, fast, fallback };
+}
+
+/** Discover live accessible models from a configured provider */
+export async function discoverLiveModels(
+  provider: 'groq' | 'gemini' | 'openai'
+): Promise<{ discovered: boolean; models: string[]; error?: string }> {
+  try {
+    const key = await getProviderKey(provider);
+    const { default: nodeFetch } = await import('node-fetch');
+
+    if (provider === 'groq') {
+      const resp = await nodeFetch('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(5000) as any,
+      });
+      if (!resp.ok) {
+        return { discovered: false, models: [], error: `Groq API HTTP ${resp.status}` };
+      }
+      const data = (await resp.json()) as { data?: Array<{ id?: string }> };
+      const ids = (data.data ?? [])
+        .map(m => m.id)
+        .filter((id): id is string => Boolean(id && !id.startsWith('whisper-') && !id.includes('prompt-guard') && !id.includes('orpheus')));
+      return { discovered: true, models: ids };
+    }
+
+    if (provider === 'gemini') {
+      const resp = await nodeFetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': key },
+        signal: AbortSignal.timeout(5000) as any,
+      });
+      if (!resp.ok) {
+        return { discovered: false, models: [], error: `Gemini API HTTP ${resp.status}` };
+      }
+      const data = (await resp.json()) as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }> };
+      const ids = (data.models ?? [])
+        .filter(m => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+        .map(m => (m.name ?? '').replace(/^models\//, ''))
+        .filter(Boolean);
+      return { discovered: true, models: ids };
+    }
+
+    if (provider === 'openai') {
+      const resp = await nodeFetch('https://api.openai.com/v1/models', {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(5000) as any,
+      });
+      if (!resp.ok) {
+        return { discovered: false, models: [], error: `OpenAI API HTTP ${resp.status}` };
+      }
+      const data = (await resp.json()) as { data?: Array<{ id?: string }> };
+      const ids = (data.data ?? [])
+        .map(m => m.id)
+        .filter((id): id is string => Boolean(id && (id.startsWith('gpt-') || id.startsWith('o'))));
+      return { discovered: true, models: ids };
+    }
+
+    return { discovered: false, models: [] };
+  } catch (err) {
+    const safeMsg = (err instanceof Error ? err.message : String(err)).replace(/key=[^&\s]+/gi, 'key=[REDACTED]');
+    return { discovered: false, models: [], error: safeMsg };
+  }
+}
+
+export type LlmFailureCategory =
+  | 'configuration_needed'
+  | 'invalid_credentials'
+  | 'unsupported_model'
+  | 'rate_limited'
+  | 'provider_outage'
+  | 'provider_error';
+
+/** Classify an aggregated LLM failure without misreporting configured providers as unconfigured */
+export function classifyLlmError(err: unknown): {
+  category: LlmFailureCategory;
+  message: string;
+  sanitizedDetail: string;
+} {
+  const raw = err instanceof Error ? err.message : String(err);
+  const sanitizedDetail = raw
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/key=[^&\s]+/gi, 'key=[REDACTED]')
+    .replace(/gsk_[A-Za-z0-9_-]+/g, 'gsk_[REDACTED]')
+    .replace(/AIza[A-Za-z0-9_-]+/g, 'AIza[REDACTED]')
+    .replace(/sk-[A-Za-z0-9_-]+/g, 'sk-[REDACTED]');
+
+  const lines = sanitizedDetail
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l && !l.startsWith('All LLM providers failed'));
+
+  const providerLines = lines.length > 0 ? lines : [sanitizedDetail];
+  const isMissingConfigLine = (line: string): boolean => {
+    const low = line.toLowerCase();
+    const hasApiFailure =
+      low.includes('401') ||
+      low.includes('403') ||
+      low.includes('404') ||
+      low.includes('429') ||
+      low.includes('500') ||
+      low.includes('502') ||
+      low.includes('503') ||
+      low.includes('model_not_found') ||
+      low.includes('invalid_api_key') ||
+      low.includes('rate_limit') ||
+      low.includes('timeout');
+    if (hasApiFailure) return false;
+    return (
+      low.includes('not configured') ||
+      low.includes('no key configured') ||
+      low.includes('missing api key')
+    );
+  };
+  const configuredFailures = providerLines.filter(l => !isMissingConfigLine(l));
+
+  if (configuredFailures.length === 0) {
+    return {
+      category: 'configuration_needed',
+      message:
+        'No live LLM provider API key is configured yet. Please open **Execution & Settings → Integrations** to enter your Groq or Gemini API key.',
+      sanitizedDetail,
+    };
+  }
+
+  const joined = configuredFailures.join(' | ');
+  const lower = joined.toLowerCase();
+
+  if (lower.includes('401') || lower.includes('403') || lower.includes('invalid_api_key') || lower.includes('api_key_invalid') || lower.includes('unauthorized')) {
+    return {
+      category: 'invalid_credentials',
+      message: `Configured AI provider rejected the API credentials (${joined.slice(0, 220)}). Verify or update your key in **Execution & Settings → Integrations**.`,
+      sanitizedDetail,
+    };
+  }
+
+  if (lower.includes('model_not_found') || lower.includes('does not exist or you do not have access') || lower.includes('404')) {
+    return {
+      category: 'unsupported_model',
+      message: `Selected AI model is unavailable or not enabled for your provider key (${joined.slice(0, 220)}). Choose an accessible model in **Execution & Settings → Integrations**.`,
+      sanitizedDetail,
+    };
+  }
+
+  if (lower.includes('429') || lower.includes('rate limit') || lower.includes('rate_limit') || lower.includes('quota')) {
+    return {
+      category: 'rate_limited',
+      message: `AI provider rate limit or quota exceeded (${joined.slice(0, 220)}). Retry shortly or select a fallback provider in **Execution & Settings → Integrations**.`,
+      sanitizedDetail,
+    };
+  }
+
+  if (lower.includes('500') || lower.includes('502') || lower.includes('503') || lower.includes('504') || lower.includes('timeout') || lower.includes('econnrefused') || lower.includes('etimedout')) {
+    return {
+      category: 'provider_outage',
+      message: `AI provider is temporarily unavailable (${joined.slice(0, 220)}).`,
+      sanitizedDetail,
+    };
+  }
+
+  return {
+    category: 'provider_error',
+    message: `AI provider request failed (${joined.slice(0, 220)}).`,
+    sanitizedDetail,
+  };
+}
+
 /** Discover configured LLM providers and their capabilities (L09-AC-01) */
 export async function getAvailableProviders(): Promise<ProviderCapability[]> {
-  const groqPrimary = (config.integrations as Record<string, any>)?.groq?.primaryModel || 'llama-3.3-70b-versatile';
-  const geminiPrimary = (config.integrations as Record<string, any>)?.gemini?.primaryModel || 'gemini-2.5-flash';
-  const openaiPrimary = (config.integrations as Record<string, any>)?.openai?.primaryModel || 'gpt-4o-mini';
+  const [groqCfg, geminiCfg, openaiCfg] = await Promise.all([
+    getProviderModelConfig('groq'),
+    getProviderModelConfig('gemini'),
+    getProviderModelConfig('openai'),
+  ]);
 
   const providers: ProviderCapability[] = [
     {
@@ -170,8 +390,8 @@ export async function getAvailableProviders(): Promise<ProviderCapability[]> {
       chat: true,
       toolCalling: true,
       embeddings: false,
-      primaryModel: groqPrimary,
-      fallbackModel: 'llama-3.1-8b-instant',
+      primaryModel: groqCfg.quality,
+      fallbackModel: groqCfg.fallback,
     },
     {
       provider: 'gemini',
@@ -179,8 +399,8 @@ export async function getAvailableProviders(): Promise<ProviderCapability[]> {
       chat: true,
       toolCalling: true,
       embeddings: true,
-      primaryModel: geminiPrimary,
-      fallbackModel: 'gemini-1.5-pro',
+      primaryModel: geminiCfg.quality,
+      fallbackModel: geminiCfg.fallback,
     },
     {
       provider: 'openai',
@@ -188,8 +408,8 @@ export async function getAvailableProviders(): Promise<ProviderCapability[]> {
       chat: true,
       toolCalling: true,
       embeddings: false,
-      primaryModel: openaiPrimary,
-      fallbackModel: 'gpt-4o',
+      primaryModel: openaiCfg.quality,
+      fallbackModel: openaiCfg.fallback,
     },
     {
       provider: 'cloudflare',
@@ -197,7 +417,7 @@ export async function getAvailableProviders(): Promise<ProviderCapability[]> {
       chat: true,
       toolCalling: false, // Explicit: Cloudflare Workers AI does not normalize function calling in this tier
       embeddings: false,
-      primaryModel: '@cf/meta/llama-3.1-8b-instruct',
+      primaryModel: DEFAULT_PROVIDER_MODELS.cloudflare.quality,
     },
   ];
 
@@ -219,10 +439,8 @@ async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LL
   const timeoutMs = options.timeout_ms ?? 30000;
   const groq = new Groq({ apiKey: key, timeout: timeoutMs });
 
-  const settingsModel = (config.integrations as Record<string, any>)?.groq?.primaryModel;
-  const model = options.model
-    ?? settingsModel
-    ?? (options.capability === 'quality' ? 'llama-3.3-70b-versatile' : 'llama-3.1-8b-instant');
+  const modelCfg = await getProviderModelConfig('groq');
+  const model = options.model ?? (options.capability === 'fast' ? modelCfg.fast : modelCfg.quality);
 
   // Format messages for Groq
   const formattedMessages: Groq.Chat.ChatCompletionMessageParam[] = messages.map(m => {
@@ -257,14 +475,32 @@ async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LL
     ? (options.tools as Groq.Chat.ChatCompletionTool[])
     : undefined;
 
-  const response = await groq.chat.completions.create({
-    model,
-    messages: formattedMessages,
-    tools,
-    tool_choice: tools ? (options.tool_choice ?? 'auto') : undefined,
-    max_tokens: options.max_tokens ?? 2048,
-    temperature: options.temperature ?? 0.3,
-  });
+  let activeModel = model;
+  let response;
+  try {
+    response = await groq.chat.completions.create({
+      model: activeModel,
+      messages: formattedMessages,
+      tools,
+      tool_choice: tools ? (options.tool_choice ?? 'auto') : undefined,
+      max_tokens: options.max_tokens ?? 2048,
+      temperature: options.temperature ?? 0.3,
+    });
+  } catch (err) {
+    if (!options.model && modelCfg.fallback && modelCfg.fallback !== activeModel) {
+      activeModel = modelCfg.fallback;
+      response = await groq.chat.completions.create({
+        model: activeModel,
+        messages: formattedMessages,
+        tools,
+        tool_choice: tools ? (options.tool_choice ?? 'auto') : undefined,
+        max_tokens: options.max_tokens ?? 2048,
+        temperature: options.temperature ?? 0.3,
+      });
+    } else {
+      throw err;
+    }
+  }
 
   const choice = response.choices[0];
   const toolCalls: LLMToolCall[] | undefined = choice.message.tool_calls?.map(tc => ({
@@ -278,7 +514,7 @@ async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LL
 
   return {
     content: choice.message.content ?? '',
-    model,
+    model: activeModel,
     provider: 'groq',
     tokens_used: response.usage?.total_tokens ?? 0,
     tool_calls: toolCalls && toolCalls.length > 0 ? toolCalls : undefined,
@@ -290,8 +526,8 @@ async function callGroq(messages: LLMMessage[], options: LLMOptions): Promise<LL
 async function callGemini(messages: LLMMessage[], options: LLMOptions): Promise<LLMResponse> {
   const key = await getProviderKey('gemini');
   const timeoutMs = options.timeout_ms ?? 30000;
-  const settingsModel = (config.integrations as Record<string, any>)?.gemini?.primaryModel;
-  const model = options.model ?? settingsModel ?? 'gemini-2.5-flash';
+  const modelCfg = await getProviderModelConfig('gemini');
+  const model = options.model ?? (options.capability === 'fast' ? modelCfg.fast : modelCfg.quality);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   // Format contents for Gemini
@@ -451,8 +687,8 @@ async function callCloudflare(messages: LLMMessage[], options: LLMOptions): Prom
 async function callOpenAI(messages: LLMMessage[], options: LLMOptions): Promise<LLMResponse> {
   const key = await getProviderKey('openai');
   const timeoutMs = options.timeout_ms ?? 30000;
-  const settingsModel = (config.integrations as Record<string, any>)?.openai?.primaryModel;
-  const model = options.model ?? settingsModel ?? 'gpt-4o-mini';
+  const modelCfg = await getProviderModelConfig('openai');
+  const model = options.model ?? (options.capability === 'fast' ? modelCfg.fast : modelCfg.quality);
 
   const formattedMessages = messages.map(m => {
     if (m.role === 'tool') {
@@ -518,6 +754,48 @@ async function callOpenAI(messages: LLMMessage[], options: LLMOptions): Promise<
   }
 }
 
+/** Resolve preferred primary & fallback LLM providers (DB integrations > settings > capability default) */
+export async function getPreferredProviderOrder(capability?: 'fast' | 'quality'): Promise<string[]> {
+  const defaultOrder = capability === 'quality'
+    ? ['gemini', 'groq', 'openai']
+    : ['groq', 'gemini', 'openai'];
+
+  let primary: string | undefined;
+  let fallback: string | undefined;
+
+  try {
+    const supabase = getSupabase();
+    const { data } = await supabase
+      .from('integrations')
+      .select('integration_id, is_primary, is_fallback')
+      .eq('provider_type', 'llm');
+    if (Array.isArray(data)) {
+      const pRow = data.find((r) => r.is_primary);
+      const fRow = data.find((r) => r.is_fallback);
+      if (pRow?.integration_id) primary = String(pRow.integration_id);
+      if (fRow?.integration_id) fallback = String(fRow.integration_id);
+    }
+  } catch {
+    // Fall back to config.integrations
+  }
+
+  const cfgIntegrations = config.integrations as Record<string, unknown>;
+  if (!primary && typeof cfgIntegrations?.primaryProvider === 'string' && cfgIntegrations.primaryProvider.trim()) {
+    primary = cfgIntegrations.primaryProvider.trim();
+  }
+  if (!fallback && typeof cfgIntegrations?.fallbackProvider === 'string' && cfgIntegrations.fallbackProvider.trim()) {
+    fallback = cfgIntegrations.fallbackProvider.trim();
+  }
+
+  const ordered: string[] = [];
+  for (const candidate of [primary, fallback, ...defaultOrder]) {
+    if (candidate && ['groq', 'gemini', 'openai'].includes(candidate) && !ordered.includes(candidate)) {
+      ordered.push(candidate);
+    }
+  }
+  return ordered;
+}
+
 /**
  * Main LLM call with normalized capability routing and provider fallback chain.
  * Satisfies L09-AC-01, L09-AC-02, L09-AC-03, L09-AC-07.
@@ -550,28 +828,15 @@ export async function llmCall(messages: LLMMessage[], options: LLMOptions = {}):
     providers.push({ name: options.provider, fn: providerMap[options.provider] });
   }
 
-  // Routing matrix based on capabilities and preferences
-  if (requiresTools) {
-    if (options.capability === 'quality') {
-      if (!providers.some(p => p.name === 'gemini')) providers.push({ name: 'gemini', fn: providerMap.gemini });
-      if (!providers.some(p => p.name === 'groq')) providers.push({ name: 'groq', fn: providerMap.groq });
-      if (!providers.some(p => p.name === 'openai')) providers.push({ name: 'openai', fn: providerMap.openai });
-    } else {
-      if (!providers.some(p => p.name === 'groq')) providers.push({ name: 'groq', fn: providerMap.groq });
-      if (!providers.some(p => p.name === 'gemini')) providers.push({ name: 'gemini', fn: providerMap.gemini });
-      if (!providers.some(p => p.name === 'openai')) providers.push({ name: 'openai', fn: providerMap.openai });
+  // Routing matrix based on persisted provider preferences & capabilities
+  const preferredOrder = await getPreferredProviderOrder(options.capability);
+  for (const name of preferredOrder) {
+    if (!providers.some(p => p.name === name) && providerMap[name]) {
+      providers.push({ name, fn: providerMap[name] });
     }
-  } else {
-    if (options.capability === 'quality') {
-      if (!providers.some(p => p.name === 'gemini')) providers.push({ name: 'gemini', fn: providerMap.gemini });
-      if (!providers.some(p => p.name === 'groq')) providers.push({ name: 'groq', fn: providerMap.groq });
-      if (!providers.some(p => p.name === 'openai')) providers.push({ name: 'openai', fn: providerMap.openai });
-    } else {
-      if (!providers.some(p => p.name === 'groq')) providers.push({ name: 'groq', fn: providerMap.groq });
-      if (!providers.some(p => p.name === 'gemini')) providers.push({ name: 'gemini', fn: providerMap.gemini });
-      if (!providers.some(p => p.name === 'openai')) providers.push({ name: 'openai', fn: providerMap.openai });
-    }
-    if (!providers.some(p => p.name === 'cloudflare')) providers.push({ name: 'cloudflare', fn: providerMap.cloudflare });
+  }
+  if (!requiresTools && !providers.some(p => p.name === 'cloudflare')) {
+    providers.push({ name: 'cloudflare', fn: providerMap.cloudflare });
   }
 
   const errors: string[] = [];

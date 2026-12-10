@@ -4,6 +4,8 @@ import { getSupabase } from '../../lib/supabase.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { buildProposalPDF, buildInvoicePDF } from '../../business/proposals/pdfBuilder.js';
 import { financeService } from '../../business/financeService.js';
+import { getTargetPerformance, saveMonthlyTargets } from '../../business/targetsService.js';
+import { getIstDate, getIstMonthStart } from '../../lib/timezone.js';
 import { reportingService } from '../../business/reportingService.js';
 
 const router = Router();
@@ -210,7 +212,7 @@ router.post(
       const payment = await financeService.recordPayment({
         invoice_id: req.params.id as string,
         amount,
-        payment_date: new Date().toISOString().split('T')[0],
+        payment_date: getIstDate(),
         payment_method: 'upi',
         reference: String(req.body.utr_number).trim(),
         notes: 'Verified via UPI UTR submission',
@@ -252,7 +254,7 @@ router.get('/invoices/:id/pdf', param('id').isUUID(), async (req: Request, res: 
 router.get('/summary', async (_req: Request, res: Response): Promise<void> => {
   const rep = await reportingService.getRevenueReport();
   const supabase = getSupabase();
-  const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
+  const startOfMonth = getIstMonthStart();
   const { data: monthPayments } = await supabase
     .from('payments')
     .select('amount')
@@ -262,12 +264,47 @@ router.get('/summary', async (_req: Request, res: Response): Promise<void> => {
 
   res.json({
     mrr: rep.mrr,
+    retainer_mrr: rep.retainer_mrr,
+    one_time_revenue: rep.one_time_revenue,
     outstanding: rep.total_outstanding,
     collected_this_month: parseFloat(collectedThisMonth.toFixed(2)),
     active_clients: rep.active_clients,
+    receivables_ageing: rep.receivables_ageing,
+    reconciliation: rep.reconciliation,
     disclaimer: 'Internal reference only. Consult a qualified CA for financial/tax compliance.',
     generated_at: rep.generated_at,
   });
 });
+
+// ── Monthly business targets & performance ────────────────────
+router.get('/targets', async (_req: Request, res: Response): Promise<void> => {
+  const performance = await getTargetPerformance();
+  res.json(performance);
+});
+
+router.post(
+  '/targets',
+  body('revenue_target').optional().isNumeric(),
+  body('leads_target').optional().isInt({ min: 0 }),
+  body('proposals_target').optional().isInt({ min: 0 }),
+  body('month').optional().isString().matches(/^\d{4}-\d{2}$/),
+  async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ error: 'Validation failed', details: errors.array() });
+      return;
+    }
+
+    await saveMonthlyTargets({
+      month: req.body.month,
+      revenue_target: req.body.revenue_target !== undefined ? Number(req.body.revenue_target) : undefined,
+      leads_target: req.body.leads_target !== undefined ? Number(req.body.leads_target) : undefined,
+      proposals_target: req.body.proposals_target !== undefined ? Number(req.body.proposals_target) : undefined,
+    });
+
+    const performance = await getTargetPerformance();
+    res.json(performance);
+  }
+);
 
 export default router;

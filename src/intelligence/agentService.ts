@@ -13,7 +13,7 @@ import { audit } from '../lib/audit.js';
 import { logger } from '../lib/logger.js';
 import { executeTool } from '../execution/toolDispatcher.js';
 import { loadToolSpecs, TOOL_PARAMS } from './toolRegistry.js';
-import { llmCall, LLMMessage, ToolDefinition } from './llmClient.js';
+import { llmCall, type LLMMessage, type ToolDefinition } from './llmClient.js';
 
 export const CANONICAL_AGENTS = [
   'thalos',
@@ -304,7 +304,9 @@ export class AgentService {
     const toolSpecs = await loadToolSpecs(to_agent);
     const toolsExecuted: string[] = [];
     let totalTokens = 0;
-    let modelUsed = targetAgent.model_capability === 'quality' ? 'gemini/gemini-1.5-flash' : 'groq/llama-3.3-70b-versatile';
+    let modelUsed = targetAgent.model_capability === 'quality'
+      ? 'gemini/gemini-2.5-flash'
+      : 'groq/openai/gpt-oss-20b';
 
     const systemPrompt = `${targetAgent.system_instructions}\n\nYou have been delegated a subtask by ${from_agent}.\nTask Type: ${task_type}\nContext: ${JSON.stringify(context)}`;
     const userPrompt = `Execute the delegated task with inputs: ${JSON.stringify(input)}. Use only your permitted tools. Report truthful results.`;

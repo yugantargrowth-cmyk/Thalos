@@ -19,7 +19,7 @@ import {
   OBJECTION_BANK, buildHinglishWhatsAppPitch, getPersonalizedObjectionScript, type ObjectionCategory
 } from "@/lib/objectionBank"
 import {
-  uploadBackendDocument, searchBackendKnowledge, fetchBackendDocuments,
+  uploadBackendDocument, searchBackendKnowledge, fetchBackendDocuments, deleteBackendDocument,
   fetchBackendQueue, apiFetch, fetchBackendTools, fetchModelsCatalogue,
   testBackendIntegration, saveBackendSettings, fetchIntegrationsStatus, buildApiUrl,
   getDailyBrief, getStoredToken, fetchBackendAgents, delegateToBackendAgent, fetchBackendWorkers, controlBackendWorker
@@ -1381,6 +1381,20 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
   const [groqKey, setGroqKey] = useState("")
   const [geminiKey, setGeminiKey] = useState("")
 
+  // Model Selection State (Primary/Quality, Fast, Fallback)
+  const [modelsCatalogue, setModelsCatalogue] = useState<any[]>([])
+  const [primaryProvider, setPrimaryProvider] = useState("groq")
+  const [fallbackProvider, setFallbackProvider] = useState("gemini")
+  const [groqPrimaryModel, setGroqPrimaryModel] = useState("openai/gpt-oss-120b")
+  const [groqFastModel, setGroqFastModel] = useState("openai/gpt-oss-20b")
+  const [groqFallbackModel, setGroqFallbackModel] = useState("openai/gpt-oss-20b")
+  const [geminiPrimaryModel, setGeminiPrimaryModel] = useState("gemini-2.5-flash")
+  const [geminiFastModel, setGeminiFastModel] = useState("gemini-2.5-flash")
+  const [geminiFallbackModel, setGeminiFallbackModel] = useState("gemini-1.5-pro")
+  const [savingModels, setSavingModels] = useState(false)
+  const [saveModelsNotice, setSaveModelsNotice] = useState("")
+  const [modelsLoading, setModelsLoading] = useState(false)
+
   // Voice Settings State
   const [voiceConfig, setVoiceConfig] = useState<VoiceSettings>(() => getStoredVoiceSettings())
   const [testingVoice, setTestingVoice] = useState(false)
@@ -1411,8 +1425,29 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
     }
   }
 
+  const loadModels = async (live = true) => {
+    setModelsLoading(true)
+    try {
+      const mData = await fetchModelsCatalogue(live)
+      if (Array.isArray(mData?.models)) setModelsCatalogue(mData.models)
+      if (mData?.primaryProvider) setPrimaryProvider(mData.primaryProvider)
+      if (mData?.fallbackProvider) setFallbackProvider(mData.fallbackProvider)
+      if (mData?.activeModels?.groq) setGroqPrimaryModel(mData.activeModels.groq)
+      if (mData?.fastModels?.groq) setGroqFastModel(mData.fastModels.groq)
+      if (mData?.fallbackModels?.groq) setGroqFallbackModel(mData.fallbackModels.groq)
+      if (mData?.activeModels?.gemini) setGeminiPrimaryModel(mData.activeModels.gemini)
+      if (mData?.fastModels?.gemini) setGeminiFastModel(mData.fastModels.gemini)
+      if (mData?.fallbackModels?.gemini) setGeminiFallbackModel(mData.fallbackModels.gemini)
+    } catch {
+      // Keep defaults if offline
+    } finally {
+      setModelsLoading(false)
+    }
+  }
+
   useEffect(() => {
     void loadStatus(false)
+    void loadModels(true)
     const timer = setInterval(() => {
       void loadStatus(false)
     }, 60000)
@@ -1523,6 +1558,41 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
   const supaStatus = status?.supabase
   const groqStatus = status?.providers?.groq
   const geminiStatus = status?.providers?.gemini
+
+  const getProviderModels = (providerId: string, currentValues: string[]) => {
+    const providerList = modelsCatalogue.filter((m) => m.provider === providerId && m.accessible !== false)
+    const ids = new Set(providerList.map((m) => m.id))
+    const extras = currentValues
+      .filter((v) => v && !ids.has(v))
+      .map((v) => ({ id: v, name: v, provider: providerId }))
+    return [...providerList, ...extras]
+  }
+
+  const groqOptions = getProviderModels("groq", [groqPrimaryModel, groqFastModel, groqFallbackModel])
+  const geminiOptions = getProviderModels("gemini", [geminiPrimaryModel, geminiFastModel, geminiFallbackModel])
+
+  const handleSaveModels = async () => {
+    setSavingModels(true)
+    setSaveModelsNotice("")
+    try {
+      await saveBackendSettings({
+        primaryProvider,
+        fallbackProvider,
+        groqPrimaryModel,
+        groqFastModel,
+        groqFallbackModel,
+        geminiPrimaryModel,
+        geminiFastModel,
+        geminiFallbackModel,
+      })
+      setSaveModelsNotice("✓ Provider & model routing saved.")
+      await Promise.all([loadStatus(false), loadModels(false)])
+    } catch (e: any) {
+      setSaveModelsNotice(`Model error: ${e.message}`)
+    } finally {
+      setSavingModels(false)
+    }
+  }
 
   return (
     <div className="purpose-page">
@@ -1729,6 +1799,32 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
               />
             </label>
             {renderProviderTelemetry("groq", "Groq Cloud")}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "8px", marginTop: "8px" }}>
+              <label className="form-field">
+                <span style={{ fontSize: "10px", color: "#8daab9" }}>Primary / Quality Model</span>
+                <select value={groqPrimaryModel} onChange={(e) => setGroqPrimaryModel(e.target.value)}>
+                  {groqOptions.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name || m.id}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="form-field">
+                <span style={{ fontSize: "10px", color: "#8daab9" }}>Fast Model (Brief / Intent)</span>
+                <select value={groqFastModel} onChange={(e) => setGroqFastModel(e.target.value)}>
+                  {groqOptions.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name || m.id}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="form-field">
+                <span style={{ fontSize: "10px", color: "#8daab9" }}>Fallback Model</span>
+                <select value={groqFallbackModel} onChange={(e) => setGroqFallbackModel(e.target.value)}>
+                  {groqOptions.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name || m.id}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
             <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" }}>
               <button type="button" className="secondary-action" onClick={() => void testConnection("groq")}>
                 <Zap size={13} /> Test Groq
@@ -1760,6 +1856,32 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
               />
             </label>
             {renderProviderTelemetry("gemini", "Google Gemini")}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "8px", marginTop: "8px" }}>
+              <label className="form-field">
+                <span style={{ fontSize: "10px", color: "#8daab9" }}>Primary / Quality Model</span>
+                <select value={geminiPrimaryModel} onChange={(e) => setGeminiPrimaryModel(e.target.value)}>
+                  {geminiOptions.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name || m.id}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="form-field">
+                <span style={{ fontSize: "10px", color: "#8daab9" }}>Fast Model</span>
+                <select value={geminiFastModel} onChange={(e) => setGeminiFastModel(e.target.value)}>
+                  {geminiOptions.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name || m.id}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="form-field">
+                <span style={{ fontSize: "10px", color: "#8daab9" }}>Fallback Model</span>
+                <select value={geminiFallbackModel} onChange={(e) => setGeminiFallbackModel(e.target.value)}>
+                  {geminiOptions.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name || m.id}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
             <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" }}>
               <button type="button" className="secondary-action" onClick={() => void testConnection("gemini")}>
                 <Zap size={13} /> Test Gemini
@@ -1768,6 +1890,47 @@ function IntegrationsWorkspace({ onNavigate }: { onNavigate: (env: Environment, 
             </div>
           </Card>
         </div>
+
+        {/* Provider Routing & Model Persistence Bar */}
+        <Card>
+          <div className="card-title">
+            <div>
+              <span className="eyebrow">INTELLIGENCE ROUTING</span>
+              <h3>Provider Priority & Model Selection</h3>
+            </div>
+            <button type="button" className="secondary-action" onClick={() => void loadModels(true)} disabled={modelsLoading}>
+              <RefreshCw size={13} className={modelsLoading ? "animate-spin" : ""} /> {modelsLoading ? "Discovering..." : "Refresh Available Models"}
+            </button>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px", marginTop: "8px" }}>
+            <label className="form-field">
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>Primary Provider</span>
+              <select value={primaryProvider} onChange={(e) => setPrimaryProvider(e.target.value)}>
+                <option value="groq">Groq Cloud</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="openai">OpenAI</option>
+              </select>
+            </label>
+            <label className="form-field">
+              <span style={{ fontSize: "10px", color: "#8daab9" }}>Fallback Provider</span>
+              <select value={fallbackProvider} onChange={(e) => setFallbackProvider(e.target.value)}>
+                <option value="gemini">Google Gemini</option>
+                <option value="groq">Groq Cloud</option>
+                <option value="openai">OpenAI</option>
+              </select>
+            </label>
+          </div>
+          <div style={{ display: "flex", gap: "10px", alignItems: "center", marginTop: "10px", flexWrap: "wrap" }}>
+            <button type="button" className="primary-action" onClick={handleSaveModels} disabled={savingModels}>
+              <Check size={14} style={{ marginRight: 6 }} /> {savingModels ? "Saving Models..." : "Save Model Configuration"}
+            </button>
+            {saveModelsNotice && (
+              <span style={{ fontSize: "11px", color: saveModelsNotice.includes("error") ? "#f87171" : "#54d9c7" }}>
+                {saveModelsNotice}
+              </span>
+            )}
+          </div>
+        </Card>
 
         <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
           <button
@@ -1892,7 +2055,14 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
       .then((res) => setLiveTools(res.tools || []))
       .catch((e) => console.warn("Tools catalogue notice:", e))
     fetchModelsCatalogue()
-      .then((res) => setModelsData(res))
+      .then((res) => {
+        setModelsData(res)
+        const primaryProv = res?.primaryProvider || "groq"
+        const serverPrimaryModel = res?.activeModels?.[primaryProv]
+        if (serverPrimaryModel && (preferredModel === "auto" || !window.localStorage?.getItem("thalos_preferred_model"))) {
+          setPreferredModel(serverPrimaryModel)
+        }
+      })
       .catch((e) => console.warn("Models catalogue notice:", e))
   }, [])
 
@@ -1943,7 +2113,10 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
         }
         const field = keyMap[selectedMeta.provider]
         if (field) {
-          await saveBackendSettings({ [field]: nextModelId })
+          await saveBackendSettings({
+            primaryProvider: selectedMeta.provider,
+            [field]: nextModelId,
+          })
         }
       } catch {
         // Non-fatal if settings update fails offline
@@ -2011,7 +2184,7 @@ function AgentsPage(props: Props & { selected: string | null; setSelected: (s: s
               <div style={{ marginTop: "14px", padding: "10px", background: "rgba(255,255,255,0.03)", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.07)" }}>
                 <span className="eyebrow">ACTIVE MODEL ROUTING</span>
                 <div style={{ fontSize: "12px", color: "#54d9c7", fontWeight: 600, marginTop: "4px" }}>
-                  Primary: {modelsData.primaryProvider?.toUpperCase()} ({preferredModel === "auto" ? (modelsData.activeModels?.groq || "Groq Cloud") : preferredModel})
+                  Primary: {modelsData.primaryProvider?.toUpperCase()} ({preferredModel === "auto" ? (modelsData.activeModels?.[modelsData.primaryProvider || "groq"] || "Auto") : preferredModel})
                 </div>
                 {Array.isArray(modelsData.models) && (
                   <label className="form-field" style={{ marginTop: "8px", marginBottom: 0 }}>
@@ -2165,6 +2338,7 @@ function KnowledgePage(props: Props & { query: string; setQuery: (s: string) => 
                 <option value="general">General</option>
                 <option value="company">Company</option>
                 <option value="services">Services</option>
+                <option value="market">Market</option>
                 <option value="client">Client</option>
                 <option value="process">Process</option>
               </select>
@@ -2221,7 +2395,7 @@ function KnowledgePage(props: Props & { query: string; setQuery: (s: string) => 
                 ) : (
                   searchResults.map((r, i) => (
                     <div key={i} style={{ background: "rgba(255,255,255,0.03)", padding: "8px", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                      <div style={{ fontSize: "11px", fontWeight: 600, color: "#54d9c7" }}>{r.title || r.source || `Chunk ${i + 1}`}</div>
+                      <div style={{ fontSize: "11px", fontWeight: 600, color: "#54d9c7" }}>{r.document_title || r.title || r.citation || r.source || `Chunk ${i + 1}`}</div>
                       <div style={{ fontSize: "11px", color: "#d7e5ea", marginTop: "2px", lineHeight: 1.4 }}>{r.content?.slice(0, 160)}...</div>
                     </div>
                   ))
@@ -2235,13 +2409,49 @@ function KnowledgePage(props: Props & { query: string; setQuery: (s: string) => 
       <Card>
         <div className="card-title"><h3>Indexed Knowledge Documents</h3></div>
         <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
-          {docs.map((d) => (
-            <div className="linked-row static-row" key={d.id}>
-              <span className="round-icon violet"><FileSpreadsheet size={15} /></span>
-              <span><b>{d.title}</b><small>{d.collection} · {d.source}</small></span>
-              <span className="row-status">Available</span>
-            </div>
-          ))}
+          {docs.map((d) => {
+            const statusPart = d.source?.split("·")?.[1]?.trim() || "Available"
+            return (
+              <div className="linked-row static-row" key={d.id}>
+                <span className="round-icon violet"><FileSpreadsheet size={15} /></span>
+                <span><b>{d.title}</b><small>{d.collection} · {d.source}</small></span>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <span className="row-status">{statusPart}</span>
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    style={{ padding: "4px 8px", fontSize: "11px" }}
+                    onClick={async () => {
+                      try {
+                        await deleteBackendDocument(d.id)
+                        const docsRes = await fetchBackendDocuments()
+                        if (Array.isArray(docsRes?.documents) && onDispatchStateAction) {
+                          onDispatchStateAction({
+                            type: "merge-backend-data",
+                            updates: {
+                              documents: docsRes.documents.map((doc: any) => ({
+                                id: doc.id,
+                                title: doc.title || doc.original_filename || "Knowledge Document",
+                                collection: doc.category || "general",
+                                source: `${doc.original_filename || doc.file_format || "file"} · ${doc.status || "pending"}`,
+                                updated: doc.updated_at ? new Date(doc.updated_at).toLocaleDateString() : "Recent",
+                                summary: Array.isArray(doc.tags) && doc.tags.length > 0 ? `Tags: ${doc.tags.join(", ")}` : `Status: ${doc.status || "pending"}`,
+                              })),
+                            },
+                          })
+                        }
+                      } catch (err: any) {
+                        setUploadResult(`Delete error: ${err?.message || String(err)}`)
+                      }
+                    }}
+                    title="Delete document"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+            )
+          })}
         </div>
       </Card>
     </div>

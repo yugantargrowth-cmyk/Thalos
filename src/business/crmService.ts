@@ -7,6 +7,7 @@
 
 import { getSupabase } from '../lib/supabase.js';
 import { audit } from '../lib/audit.js';
+import { getIstDate } from '../lib/timezone.js';
 import type {
   LeadEntity,
   LeadStage,
@@ -37,7 +38,7 @@ export const VALID_CLIENT_STATUSES = ['active', 'paused', 'churned', 'onboarding
 
 export interface CreateLeadInput {
   name: string;
-  phone: string;
+  phone?: string | null;
   whatsapp_number?: string | null;
   contact_name?: string | null;
   email?: string | null;
@@ -149,8 +150,13 @@ export class CrmService {
     if (!input.name || (typeof input.name === 'string' && !input.name.trim())) {
       throw new Error('Missing required input: name');
     }
-    if (!input.phone || (typeof input.phone === 'string' && !input.phone.trim())) {
-      throw new Error('Missing required input: phone');
+
+    const rawPhone = typeof input.phone === 'string' ? input.phone.trim() : '';
+    const rawEmail = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const rawWebsite = typeof input.website === 'string' ? input.website.trim() : '';
+
+    if (!rawPhone && !rawEmail && !rawWebsite) {
+      throw new Error('At least one contact channel (phone, email, or website) is required');
     }
 
     const stage = input.stage ?? 'new';
@@ -163,18 +169,18 @@ export class CrmService {
       throw new Error(`Invalid priority: ${priority}. Valid: ${VALID_LEAD_PRIORITIES.join(', ')}`);
     }
 
-    const normalised = normalisePhone(input.phone.trim());
+    const normalised = rawPhone ? normalisePhone(rawPhone) : null;
     const record: Record<string, unknown> = {
       name: input.name.trim(),
       phone: normalised,
       contact_name: input.contact_name?.trim() ?? null,
-      email: input.email?.trim() ?? null,
+      email: rawEmail || null,
       source: input.source ?? 'manual',
       stage,
       priority,
       industry: input.industry?.trim() ?? null,
       location: input.location?.trim() ?? null,
-      website: input.website?.trim() ?? null,
+      website: rawWebsite || null,
       notes: input.notes ?? null,
       assigned_agent: input.assigned_agent ?? null,
       estimated_value: input.estimated_value ?? null,
@@ -195,12 +201,13 @@ export class CrmService {
     const { data, error } = await supabase.from('leads').insert(record).select().single();
     if (error || !data) throw new Error(`create_lead failed: ${error?.message || 'unknown error'}`);
 
+    const contactSummary = data.phone || data.email || data.website || 'no-channel';
     await audit({
       event_type: 'tool.create_lead',
       entity_type: 'lead',
       entity_id: data.id,
       actor,
-      description: `Lead created: ${data.name} (${data.phone})`,
+      description: `Lead created: ${data.name} (${contactSummary})`,
       metadata: { stage: data.stage, source: data.source },
     });
 
@@ -217,7 +224,7 @@ export class CrmService {
       'stage', 'priority', 'contact_name', 'email', 'phone', 'whatsapp_number',
       'industry', 'location', 'website', 'notes', 'next_action', 'follow_up_date',
       'assigned_agent', 'score', 'score_reasons', 'tier', 'triage_reasons', 'tags',
-      'research_status', 'verified_claims', 'name', 'estimated_value',
+      'research_status', 'verified_claims', 'name', 'estimated_value', 'lost_reason',
       'last_contacted_at', 'last_outreach_status', 'last_response_status',
     ];
 
@@ -545,9 +552,9 @@ export class CrmService {
     const { data, error } = await q;
     if (error) throw new Error(`listFollowUps failed: ${error.message}`);
 
-    const today = new Date().toISOString().split('T')[0];
+    const today = getIstDate();
     const enriched = (data ?? []).map((row: any) => {
-      const isOverdue = row.status === 'pending' && typeof row.due_date === 'string' && row.due_date < today;
+      const isOverdue = row.status === 'overdue' || (row.status === 'pending' && typeof row.due_date === 'string' && row.due_date < today);
       return { ...row, is_overdue: isOverdue };
     });
 
@@ -580,7 +587,7 @@ export class CrmService {
     if (data.task_id) {
       await supabase
         .from('tasks')
-        .update({ status: 'completed', completed_date: new Date().toISOString().split('T')[0], evidence: options.notes ?? 'Completed via follow-up' })
+        .update({ status: 'completed', completed_date: getIstDate(), evidence: options.notes ?? 'Completed via follow-up' })
         .eq('id', data.task_id);
     }
 
@@ -779,7 +786,7 @@ export class CrmService {
     }
 
     if (allowed.status === 'completed') {
-      allowed.completed_date = new Date().toISOString().split('T')[0];
+      allowed.completed_date = getIstDate();
     }
     if (Object.keys(allowed).length === 0) throw new Error('No fields to update');
 
@@ -847,7 +854,7 @@ export class CrmService {
       throw new Error(`Invalid status: ${allowed.status}`);
     }
     if (allowed.status === 'completed') {
-      allowed.completed_date = new Date().toISOString().split('T')[0];
+      allowed.completed_date = getIstDate();
     }
     if (Object.keys(allowed).length === 0) throw new Error('No fields to update');
 
@@ -886,7 +893,7 @@ export class CrmService {
     };
     if (progressPercent === 100) {
       updatePayload.status = 'completed';
-      updatePayload.completed_date = new Date().toISOString().split('T')[0];
+      updatePayload.completed_date = getIstDate();
     }
 
     const { data: project, error } = await supabase

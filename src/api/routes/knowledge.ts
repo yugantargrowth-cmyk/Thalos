@@ -151,6 +151,43 @@ router.get('/documents/:id', param('id').isUUID(), async (req: Request, res: Res
   res.json({ document: data, chunk_count: chunkCount ?? 0 });
 });
 
+// ── Delete document & its chunks (for Foundation Pack replacement/cleanup) ──
+router.delete('/documents/:id', param('id').isUUID(), async (req: Request, res: Response): Promise<void> => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    res.status(400).json({ error: 'Invalid document ID', details: errors.array() });
+    return;
+  }
+
+  const supabase = getSupabase();
+  const { data: existing } = await supabase
+    .from('documents')
+    .select('id, title')
+    .eq('id', req.params.id)
+    .maybeSingle();
+
+  if (!existing) {
+    throw new AppError(404, 'Document not found');
+  }
+
+  // Delete chunks first (safe even if FK cascade is absent), then document row
+  const { error: chunkErr } = await supabase.from('document_chunks').delete().eq('document_id', req.params.id);
+  if (chunkErr) throw new AppError(500, 'Failed to delete document chunks', chunkErr.message);
+
+  const { error: docErr } = await supabase.from('documents').delete().eq('id', req.params.id);
+  if (docErr) throw new AppError(500, 'Failed to delete document', docErr.message);
+
+  await audit({
+    event_type: 'document.deleted',
+    entity_type: 'document',
+    entity_id: req.params.id as string,
+    actor: req.auth?.sub ?? 'founder',
+    description: `Document deleted: ${existing.title}`,
+  });
+
+  res.json({ deleted: true, id: req.params.id });
+});
+
 // ── Search knowledge base ─────────────────────────────────────
 router.post(
   '/search',

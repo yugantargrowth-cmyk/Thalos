@@ -3,6 +3,7 @@ import type { Server } from 'http';
 import { config, validateConfig } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
 import { validateVaultConfig } from '../lib/vault.js';
+import { validateStartupSchema } from '../lib/schemaValidator.js';
 import { createApp } from './app.js';
 import { defaultWorker } from '../worker/worker.js';
 
@@ -15,6 +16,9 @@ export async function startServer(port: number = config.port): Promise<Server> {
 
   // Validate encryption vault before accepting requests
   validateVaultConfig();
+
+  // Non-blocking startup schema check when Supabase is configured
+  void validateStartupSchema();
 
   const app = createApp();
 

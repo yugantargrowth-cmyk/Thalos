@@ -253,8 +253,13 @@ export const config = {
 
   integrations: loadedSettings.integrations ?? {},
 
-  isProd: () => (process.env.NODE_ENV || loadedSettings.runtime?.nodeEnv || config.nodeEnv) === 'production',
-  isDev: () => (process.env.NODE_ENV || loadedSettings.runtime?.nodeEnv || config.nodeEnv) !== 'production',
+  isProd: () =>
+    (process.env.NODE_ENV || loadedSettings.runtime?.nodeEnv || config.nodeEnv) === 'production' ||
+    Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PUBLIC_DOMAIN),
+  isDev: () =>
+    (process.env.NODE_ENV || loadedSettings.runtime?.nodeEnv || config.nodeEnv) !== 'production' &&
+    !process.env.RAILWAY_ENVIRONMENT &&
+    !process.env.RAILWAY_PUBLIC_DOMAIN,
 };
 
 export function isPlaceholderSupabaseUrl(url?: string): boolean {
@@ -422,7 +427,8 @@ export const runtimeConfigSchema = z.object({
  * weak, or set to placeholder/development defaults (addresses R-001).
  */
 export function validateConfig(targetEnv?: string, targetCfg: typeof config = config): void {
-  const activeEnv = targetEnv ?? (targetCfg.isProd() ? 'production' : (targetCfg.nodeEnv || 'development'));
+  const isHostedRailway = Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PUBLIC_DOMAIN);
+  const activeEnv = targetEnv ?? ((targetCfg.isProd() || isHostedRailway) ? 'production' : (targetCfg.nodeEnv || 'development'));
   const errors: string[] = [];
 
   const schemaResult = runtimeConfigSchema.safeParse({

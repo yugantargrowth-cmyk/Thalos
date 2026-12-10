@@ -21,6 +21,13 @@ import { logger } from '../lib/logger.js';
 import { processIngestionJob } from '../persistence/ingestionQueue.js';
 import { validateVaultConfig } from '../lib/vault.js';
 import { getQueueMetrics } from './queueMetrics.js';
+import { getIstDate } from '../lib/timezone.js';
+import {
+  detectOverdueInvoicesAndQueueReminders,
+  detectStaleLeadsAndPrepareFollowUps,
+  notifyWorkerAlert,
+  runMorningBrief,
+} from './proactiveOps.js';
 
 export const ALLOWED_SCHEDULED_JOBS = [
   'scan_follow_ups',
@@ -573,7 +580,7 @@ export class WorkerService {
           phone: row.phone || `+91000000000${i}`.slice(0, 15),
           email: row.email || null,
           status: 'active',
-          start_date: new Date().toISOString().split('T')[0],
+          start_date: getIstDate(),
           monthly_value: parseFloat(row.monthly_value || '0') || 0,
         };
         const { error } = await supabase.from('clients').insert(clientPayload);
@@ -586,7 +593,7 @@ export class WorkerService {
 
   private async scanFollowUps(_payload: Record<string, unknown>): Promise<void> {
     const supabase = getSupabase();
-    const today = new Date().toISOString().split('T')[0];
+    const today = getIstDate();
     const { error } = await supabase.from('follow_ups')
       .update({ status: 'overdue' })
       .eq('status', 'pending')
@@ -596,12 +603,18 @@ export class WorkerService {
 
   private async markOverdueInvoices(_payload: Record<string, unknown>): Promise<void> {
     const supabase = getSupabase();
-    const today = new Date().toISOString().split('T')[0];
-    const { error } = await supabase.from('invoices')
+    const today = getIstDate();
+    const { data, error } = await supabase.from('invoices')
       .update({ status: 'overdue' })
       .in('status', ['sent', 'partially_paid'])
-      .lt('due_date', today);
+      .lt('due_date', today)
+      .select('id, invoice_number, client_id, balance_due, due_date');
     if (error) throw new Error(`mark_overdue_invoices failed: ${error.message}`);
+    if (Array.isArray(data) && data.length > 0) {
+      await detectOverdueInvoicesAndQueueReminders(data).catch((err) => {
+        logger.warn('Failed to queue overdue invoice reminders', { error: String(err) });
+      });
+    }
   }
 
   private async expireApprovals(_payload: Record<string, unknown>): Promise<void> {
@@ -630,9 +643,15 @@ export class WorkerService {
       throw new Error(`monitorPipeline error: ${error.message}`);
     }
 
+    const preparedFollowUps = await detectStaleLeadsAndPrepareFollowUps(staleLeads ?? []).catch((err) => {
+      logger.warn('Failed to prepare stale lead follow-ups', { error: String(err) });
+      return 0;
+    });
+
     logger.info('monitor_pipeline executed', {
       staleLeadDays,
       staleLeadsFound: staleLeads?.length ?? 0,
+      preparedFollowUps,
       limit,
     });
   }
@@ -706,14 +725,31 @@ export class WorkerService {
     this.stopCronSchedules();
     for (const sched of this.scheduleState.values()) {
       if (sched.enabled && cron.validate(sched.cron_expression)) {
-        const task = cron.schedule(sched.cron_expression, () => {
-          void this.triggerScheduledJob(sched.job_type, 'cron_scheduler').catch((err) => {
-            logger.warn('Scheduled job run failed', { job_type: sched.job_type, error: String(err) });
-          });
-        });
+        const task = cron.schedule(
+          sched.cron_expression,
+          () => {
+            void this.triggerScheduledJob(sched.job_type, 'cron_scheduler').catch((err) => {
+              logger.warn('Scheduled job run failed', { job_type: sched.job_type, error: String(err) });
+              void notifyWorkerAlert(`Scheduled job '${sched.job_type}' failed`, { error: String(err) });
+            });
+          },
+          { timezone: 'Asia/Kolkata' }
+        );
         this.cronTasks.set(sched.job_type, task);
       }
     }
+    // Mission 5.2: Proactive 08:30 IST morning brief
+    const morningBriefTask = cron.schedule(
+      '30 8 * * *',
+      () => {
+        void runMorningBrief().catch((err) => {
+          logger.warn('Morning brief cron failed', { error: String(err) });
+          void notifyWorkerAlert('Morning brief cron failed', { error: String(err) });
+        });
+      },
+      { timezone: 'Asia/Kolkata' }
+    );
+    this.cronTasks.set('morning_brief', morningBriefTask);
     logger.info('Worker cron schedules initialized', {
       scheduled: Array.from(this.cronTasks.keys()),
     });

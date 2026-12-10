@@ -31,6 +31,9 @@ import projectsRoutes from './routes/projects.js';
 export function createApp(): Express {
   const app = express();
 
+  // Trust first reverse proxy hop (Railway / Vercel / Cloudflare) so req.ip and rate limits work accurately
+  app.set('trust proxy', 1);
+
   // ── Correlation ID & structured request logging ──────────
   app.use(correlationIdMiddleware);
 

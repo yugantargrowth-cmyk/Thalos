@@ -18,7 +18,13 @@ import {
   updateSettingsFile,
   validateSupabaseProjectUrl,
 } from '../../lib/config.js';
-import { AVAILABLE_MODELS } from '../../intelligence/llmClient.js';
+import {
+  AVAILABLE_MODELS,
+  DEFAULT_PROVIDER_MODELS,
+  discoverLiveModels,
+  getProviderModelConfig,
+  type ModelInfo,
+} from '../../intelligence/llmClient.js';
 
 const getSupabase = () => supabaseModule.getSupabase();
 const resetSupabase = () => {
@@ -33,7 +39,7 @@ const router = Router();
 
 const DEFAULT_INTEGRATIONS = [
   { integration_id: 'supabase', display_name: 'Supabase Database & Storage', provider_type: 'database', priority: 0 },
-  { integration_id: 'groq', display_name: 'Groq Cloud', provider_type: 'llm', primary_model: 'llama-3.3-70b-versatile', fallback_model: 'llama-3.1-8b-instant', is_primary: true, priority: 1 },
+  { integration_id: 'groq', display_name: 'Groq Cloud', provider_type: 'llm', primary_model: 'openai/gpt-oss-120b', fallback_model: 'openai/gpt-oss-20b', is_primary: true, priority: 1 },
   { integration_id: 'gemini', display_name: 'Google Gemini', provider_type: 'llm', primary_model: 'gemini-2.5-flash', fallback_model: 'gemini-1.5-pro', is_primary: false, priority: 2 },
   { integration_id: 'openai', display_name: 'OpenAI', provider_type: 'llm', primary_model: 'gpt-4o-mini', fallback_model: 'gpt-4o', is_primary: false, priority: 3 },
   { integration_id: 'cloudflare', display_name: 'Cloudflare Workers AI', provider_type: 'llm', primary_model: '@cf/meta/llama-3.1-8b-instruct', priority: 4 },
@@ -50,6 +56,10 @@ export interface ProviderHealthSummary {
   status: 'connected' | 'disconnected' | 'not_configured' | 'error';
   hint?: string;
   primaryModel?: string;
+  fastModel?: string;
+  fallbackModel?: string;
+  isPrimary?: boolean;
+  isFallback?: boolean;
   lastCheckedAt?: string | null;
   lastSuccessAt?: string | null;
   latencyMs?: number | null;
@@ -193,18 +203,89 @@ async function upsertEncryptedProviderSecret(
 }
 
 // ── Models catalogue & active model info ─────────────────────
-router.get('/models', async (_req: Request, res: Response): Promise<void> => {
-  const integrationsConfig = (config.integrations as Record<string, { primaryModel?: string }>) ?? {};
-  const activeModels = {
-    groq: integrationsConfig.groq?.primaryModel || 'llama-3.3-70b-versatile',
-    gemini: integrationsConfig.gemini?.primaryModel || 'gemini-2.5-flash',
-    openai: integrationsConfig.openai?.primaryModel || 'gpt-4o-mini',
-  };
+router.get('/models', async (req: Request, res: Response): Promise<void> => {
+  const [groqCfg, geminiCfg, openaiCfg] = await Promise.all([
+    getProviderModelConfig('groq'),
+    getProviderModelConfig('gemini'),
+    getProviderModelConfig('openai'),
+  ]);
+
+  let primaryProvider = 'groq';
+  let fallbackProvider = 'gemini';
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabase();
+      const { data } = await supabase
+        .from('integrations')
+        .select('integration_id, is_primary, is_fallback')
+        .eq('provider_type', 'llm');
+      if (Array.isArray(data)) {
+        const prim = data.find(r => r.is_primary);
+        const fall = data.find(r => r.is_fallback);
+        if (prim?.integration_id) primaryProvider = String(prim.integration_id);
+        if (fall?.integration_id) fallbackProvider = String(fall.integration_id);
+      }
+    } catch {
+      // Fallback to defaults
+    }
+  }
+
+  const runLiveDiscovery = req.query.live === 'true';
+  const discoverySummary: Record<string, { discovered: boolean; count: number; error?: string }> = {};
+  let models: Array<ModelInfo & { accessible?: boolean }> = AVAILABLE_MODELS.map(m => ({ ...m }));
+
+  if (runLiveDiscovery) {
+    const discoveries = await Promise.all(
+      (['groq', 'gemini', 'openai'] as const).map(async p => ({
+        provider: p,
+        result: await discoverLiveModels(p),
+      }))
+    );
+
+    for (const { provider, result } of discoveries) {
+      discoverySummary[provider] = {
+        discovered: result.discovered,
+        count: result.models.length,
+        ...(result.error ? { error: result.error } : {}),
+      };
+      if (result.discovered && result.models.length > 0) {
+        const liveSet = new Set(result.models);
+        models = models.map(m => (m.provider === provider ? { ...m, accessible: liveSet.has(m.id) } : m));
+        for (const liveId of result.models) {
+          if (!models.some(m => m.provider === provider && m.id === liveId)) {
+            models.push({
+              id: liveId,
+              name: liveId,
+              provider,
+              capabilities: ['chat'],
+              accessible: true,
+            });
+          }
+        }
+      }
+    }
+  }
 
   res.json({
-    models: AVAILABLE_MODELS,
-    activeModels,
-    primaryProvider: 'groq',
+    models,
+    activeModels: {
+      groq: groqCfg.quality,
+      gemini: geminiCfg.quality,
+      openai: openaiCfg.quality,
+    },
+    fastModels: {
+      groq: groqCfg.fast,
+      gemini: geminiCfg.fast,
+      openai: openaiCfg.fast,
+    },
+    fallbackModels: {
+      groq: groqCfg.fallback,
+      gemini: geminiCfg.fallback,
+      openai: openaiCfg.fallback,
+    },
+    primaryProvider,
+    fallbackProvider,
+    discovery: discoverySummary,
   });
 });
 
@@ -229,7 +310,7 @@ router.get('/status', async (req: Request, res: Response): Promise<void> => {
       const supabase = getSupabase();
       const { data } = await supabase
         .from('integrations')
-        .select('integration_id, display_name, status, credential_hint, primary_model, last_tested_at, last_test_result, last_test_latency_ms, last_test_error, metadata');
+        .select('integration_id, display_name, status, credential_hint, primary_model, fallback_model, is_primary, is_fallback, last_tested_at, last_test_result, last_test_latency_ms, last_test_error, metadata');
       dbRows = (data ?? []) as Array<Record<string, unknown>>;
     } catch {
       dbRows = [];
@@ -237,7 +318,7 @@ router.get('/status', async (req: Request, res: Response): Promise<void> => {
   }
 
   const dbMap = new Map(dbRows.map(r => [String(r.integration_id), r]));
-  const integrationsConfig = (config.integrations as Record<string, { primaryModel?: string }>) ?? {};
+  const integrationsConfig = (config.integrations as Record<string, { primaryModel?: string; fastModel?: string; fallbackModel?: string }>) ?? {};
   const providersStatus: Record<string, ProviderHealthSummary> = {};
 
   const supaDbRow = dbMap.get('supabase');
@@ -294,6 +375,11 @@ router.get('/status', async (req: Request, res: Response): Promise<void> => {
       ? 'error'
       : 'disconnected';
 
+    const defModels = DEFAULT_PROVIDER_MODELS[item as keyof typeof DEFAULT_PROVIDER_MODELS];
+    const resolvedPrimaryModel = (dbRow?.primary_model as string | undefined) ?? integrationsConfig[item]?.primaryModel ?? defModels?.quality ?? metaDef?.primary_model;
+    const resolvedFallbackModel = (dbRow?.fallback_model as string | undefined) ?? integrationsConfig[item]?.fallbackModel ?? defModels?.fallback ?? metaDef?.fallback_model;
+    const resolvedFastModel = (dbMeta.fast_model as string | undefined) ?? integrationsConfig[item]?.fastModel ?? resolvedFallbackModel ?? defModels?.fast;
+
     providersStatus[item] = {
       provider: item,
       displayName: (dbRow?.display_name as string | undefined) ?? metaDef?.display_name ?? item,
@@ -301,7 +387,11 @@ router.get('/status', async (req: Request, res: Response): Promise<void> => {
       connected,
       status,
       hint: isConfigured ? (credInfo.hint || (dbRow?.credential_hint as string | undefined)) : undefined,
-      primaryModel: (dbRow?.primary_model as string | undefined) ?? integrationsConfig[item]?.primaryModel ?? metaDef?.primary_model,
+      primaryModel: resolvedPrimaryModel,
+      fastModel: resolvedFastModel,
+      fallbackModel: resolvedFallbackModel,
+      isPrimary: Boolean(dbRow?.is_primary ?? (item === 'groq')),
+      isFallback: Boolean(dbRow?.is_fallback ?? (item === 'gemini')),
       lastCheckedAt: lastTestedAt,
       lastSuccessAt,
       latencyMs,
@@ -347,8 +437,16 @@ router.post('/settings', async (req: Request, res: Response): Promise<void> => {
     tavilyApiKey,
     resendApiKey,
     groqPrimaryModel,
+    groqFastModel,
+    groqFallbackModel,
     geminiPrimaryModel,
+    geminiFastModel,
+    geminiFallbackModel,
     openaiPrimaryModel,
+    openaiFastModel,
+    openaiFallbackModel,
+    primaryProvider,
+    fallbackProvider,
   } = req.body ?? {};
 
   const nonSecretUpdates: Record<string, unknown> = {};
@@ -381,16 +479,61 @@ router.post('/settings', async (req: Request, res: Response): Promise<void> => {
     updatedItems.push('supabase_service_role');
   }
 
+  const modelConfigsToSave: Array<{
+    id: 'groq' | 'gemini' | 'openai';
+    primaryModel?: string;
+    fastModel?: string;
+    fallbackModel?: string;
+  }> = [
+    {
+      id: 'groq',
+      primaryModel: groqPrimaryModel ? String(groqPrimaryModel).trim() : undefined,
+      fastModel: groqFastModel ? String(groqFastModel).trim() : undefined,
+      fallbackModel: groqFallbackModel ? String(groqFallbackModel).trim() : undefined,
+    },
+    {
+      id: 'gemini',
+      primaryModel: geminiPrimaryModel ? String(geminiPrimaryModel).trim() : undefined,
+      fastModel: geminiFastModel ? String(geminiFastModel).trim() : undefined,
+      fallbackModel: geminiFallbackModel ? String(geminiFallbackModel).trim() : undefined,
+    },
+    {
+      id: 'openai',
+      primaryModel: openaiPrimaryModel ? String(openaiPrimaryModel).trim() : undefined,
+      fastModel: openaiFastModel ? String(openaiFastModel).trim() : undefined,
+      fallbackModel: openaiFallbackModel ? String(openaiFallbackModel).trim() : undefined,
+    },
+  ];
+
+  // Validate explicitly selected models against live provider catalog when discoverable
+  for (const cfg of modelConfigsToSave) {
+    const selectedModels = [cfg.primaryModel, cfg.fastModel, cfg.fallbackModel].filter((m): m is string => Boolean(m));
+    if (selectedModels.length === 0) continue;
+    const discovery = await discoverLiveModels(cfg.id);
+    if (discovery.discovered && discovery.models.length > 0) {
+      const accessibleSet = new Set(discovery.models);
+      const invalid = selectedModels.find(m => !accessibleSet.has(m));
+      if (invalid) {
+        res.status(400).json({
+          error: `Model '${invalid}' is not accessible for ${cfg.id}. Accessible models: ${discovery.models.slice(0, 12).join(', ')}`,
+        });
+        return;
+      }
+    }
+  }
+
   // Update settings.json with non-secret URL/model preferences first and reset Supabase singleton
   const integrationModelUpdates: Record<string, Record<string, unknown>> = {};
-  if (groqPrimaryModel) {
-    integrationModelUpdates.groq = { ...((config.integrations as Record<string, Record<string, unknown>>)?.groq ?? {}), primaryModel: String(groqPrimaryModel).trim() };
-  }
-  if (geminiPrimaryModel) {
-    integrationModelUpdates.gemini = { ...((config.integrations as Record<string, Record<string, unknown>>)?.gemini ?? {}), primaryModel: String(geminiPrimaryModel).trim() };
-  }
-  if (openaiPrimaryModel) {
-    integrationModelUpdates.openai = { ...((config.integrations as Record<string, Record<string, unknown>>)?.openai ?? {}), primaryModel: String(openaiPrimaryModel).trim() };
+  for (const cfg of modelConfigsToSave) {
+    if (cfg.primaryModel || cfg.fastModel || cfg.fallbackModel) {
+      integrationModelUpdates[cfg.id] = {
+        ...((config.integrations as Record<string, Record<string, unknown>>)?.[cfg.id] ?? {}),
+        ...(cfg.primaryModel ? { primaryModel: cfg.primaryModel } : {}),
+        ...(cfg.fastModel ? { fastModel: cfg.fastModel } : {}),
+        ...(cfg.fallbackModel ? { fallbackModel: cfg.fallbackModel } : {}),
+      };
+      updatedItems.push(`${cfg.id}_models`);
+    }
   }
   if (Object.keys(integrationModelUpdates).length > 0) {
     nonSecretUpdates.integrations = integrationModelUpdates;
@@ -402,19 +545,71 @@ router.post('/settings', async (req: Request, res: Response): Promise<void> => {
   resetSupabase();
 
   // 2. Encrypt and store provider API keys in Supabase integrations + server vault
-  const keyPairs: Array<{ id: string; key?: unknown; model?: string }> = [
-    { id: 'groq', key: groqApiKey, model: groqPrimaryModel ? String(groqPrimaryModel).trim() : undefined },
-    { id: 'gemini', key: geminiApiKey, model: geminiPrimaryModel ? String(geminiPrimaryModel).trim() : undefined },
-    { id: 'openai', key: openaiApiKey, model: openaiPrimaryModel ? String(openaiPrimaryModel).trim() : undefined },
+  const keyPairs: Array<{ id: string; key?: unknown; model?: string; fallbackModel?: string }> = [
+    { id: 'groq', key: groqApiKey, model: groqPrimaryModel ? String(groqPrimaryModel).trim() : undefined, fallbackModel: groqFallbackModel ? String(groqFallbackModel).trim() : undefined },
+    { id: 'gemini', key: geminiApiKey, model: geminiPrimaryModel ? String(geminiPrimaryModel).trim() : undefined, fallbackModel: geminiFallbackModel ? String(geminiFallbackModel).trim() : undefined },
+    { id: 'openai', key: openaiApiKey, model: openaiPrimaryModel ? String(openaiPrimaryModel).trim() : undefined, fallbackModel: openaiFallbackModel ? String(openaiFallbackModel).trim() : undefined },
     { id: 'tavily', key: tavilyApiKey },
     { id: 'resend', key: resendApiKey },
   ];
 
   for (const entry of keyPairs) {
     if (entry.key !== undefined && String(entry.key).trim() !== '') {
-      await upsertEncryptedProviderSecret(entry.id, String(entry.key), { primaryModel: entry.model });
+      await upsertEncryptedProviderSecret(entry.id, String(entry.key), {
+        primaryModel: entry.model,
+        fallbackModel: entry.fallbackModel,
+      });
       await syncToolReadinessForIntegration(entry.id, true);
       updatedItems.push(entry.id);
+    }
+  }
+
+  // 3. Persist model selections & provider routing roles to Supabase integrations even without a key update
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabase();
+      for (const cfg of modelConfigsToSave) {
+        if (!cfg.primaryModel && !cfg.fastModel && !cfg.fallbackModel && primaryProvider !== cfg.id && fallbackProvider !== cfg.id) {
+          continue;
+        }
+        const { data: existingRow } = await supabase
+          .from('integrations')
+          .select('id, metadata')
+          .eq('integration_id', cfg.id)
+          .maybeSingle();
+
+        const prevMeta = (existingRow?.metadata && typeof existingRow.metadata === 'object' ? existingRow.metadata : {}) as Record<string, unknown>;
+        const nextMeta = cfg.fastModel ? { ...prevMeta, fast_model: cfg.fastModel } : prevMeta;
+
+        if (existingRow) {
+          await supabase
+            .from('integrations')
+            .update({
+              ...(cfg.primaryModel ? { primary_model: cfg.primaryModel } : {}),
+              ...(cfg.fallbackModel ? { fallback_model: cfg.fallbackModel } : {}),
+              ...(primaryProvider ? { is_primary: primaryProvider === cfg.id } : {}),
+              ...(fallbackProvider ? { is_fallback: fallbackProvider === cfg.id } : {}),
+              metadata: nextMeta,
+            })
+            .eq('integration_id', cfg.id);
+        } else if (cfg.primaryModel || cfg.fastModel || cfg.fallbackModel) {
+          const metaDef = DEFAULT_INTEGRATIONS.find(i => i.integration_id === cfg.id);
+          await supabase.from('integrations').insert({
+            integration_id: cfg.id,
+            display_name: metaDef?.display_name ?? cfg.id,
+            provider_type: 'llm',
+            status: 'not_configured',
+            primary_model: cfg.primaryModel ?? metaDef?.primary_model ?? null,
+            fallback_model: cfg.fallbackModel ?? metaDef?.fallback_model ?? null,
+            is_primary: primaryProvider ? primaryProvider === cfg.id : Boolean(metaDef?.is_primary),
+            is_fallback: fallbackProvider ? fallbackProvider === cfg.id : false,
+            priority: metaDef?.priority ?? 10,
+            metadata: nextMeta,
+          });
+        }
+      }
+    } catch {
+      // Non-fatal if DB unreachable
     }
   }
 

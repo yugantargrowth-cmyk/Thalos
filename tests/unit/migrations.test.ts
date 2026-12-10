@@ -108,7 +108,7 @@ describe('Database migrations validation (L13-AC-01, L13-AC-02)', () => {
     }
   });
 
-  it('getCanonicalDeploymentPlan returns ordered 13-step chain including migrations/new', async () => {
+  it('getCanonicalDeploymentPlan returns ordered 15-step chain including migrations/new', async () => {
     const plan = await getCanonicalDeploymentPlan();
     expect(plan.map((p: { file: string }) => p.file)).toEqual([
       '000_v1_to_v2_reconcile.sql',
@@ -124,6 +124,9 @@ describe('Database migrations validation (L13-AC-01, L13-AC-02)', () => {
       '011_storage_and_worker_schedule.sql',
       '006_vector_index.sql',
       '012_restore_v1_archive_data.sql',
+      '013_invoice_seq_and_tool_approval_alignment.sql',
+      '015_lead_contact_channels_and_schema_integrity.sql',
+      '016_bi_targets_and_revenue_types.sql',
     ]);
   });
 });
